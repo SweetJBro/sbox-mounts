@@ -521,7 +521,7 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 			var up = ModelBuilding.Point( m[3], m[4], m[5], 1 );
 			if ( forward.Length < 0.0001f || up.Length < 0.0001f || left.Length < 0.0001f ) continue;
 
-			var go = new GameObject( true, Host.Rom.FileName( file ) ) { Parent = world, IsStatic = placed.Opens is null && placed.Lift is null };
+			var go = new GameObject( true, Host.Rom.FileName( file ) ) { Parent = world, IsStatic = placed.Opens is null && placed.Lift is null && placed.Type != PdPlacedObject.HovercarType };
 			go.WorldPosition = ModelBuilding.Point( m[9], m[10], m[11], ModelBuilding.Inches );
 			go.WorldRotation = Rotation.LookAt( forward.Normal, up.Normal );
 			go.WorldScale = new Vector3( forward.Length, left.Length, up.Length ) / built;
@@ -529,6 +529,11 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 			// What scripts need to know about it, found through the tags that number objects.
 			var thing = go.AddComponent<PdThing>();
 			thing.Index = placed.Index;
+			if ( placed.Type == PdPlacedObject.HovercarType && placed.Script >= 0 )
+			{
+				var car = go.AddComponent<PdHovercar>();
+				(car.Script, car.Hoverbot) = (placed.Script, (placed.Flags & PdPlacedObject.Hoverbot) != 0);
+			}
 			thing.Kind = placed.Type;
 			thing.Pad = placed.Pad;
 			thing.ObjectFlags = placed.Flags;

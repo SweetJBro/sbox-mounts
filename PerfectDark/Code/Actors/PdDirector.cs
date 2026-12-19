@@ -121,6 +121,8 @@ public sealed partial class PdDirector : Component, IPdWorld
 				people++;
 			}
 
+			EnrolHovercars( setup );
+
 			_machine.Objectives.AddRange( PdSetup.ReadObjectives( setup ) );
 			_machine.ObjectState = ObjectiveNeed;
 			_standing = new int[_machine.Objectives.Count];
@@ -179,7 +181,7 @@ public sealed partial class PdDirector : Component, IPdWorld
 
 		try
 		{
-			for ( int i = 0; i < ticks; i++ ) { Listen(); TickLights(); _machine.Tick(); }
+			for ( int i = 0; i < ticks; i++ ) { Listen(); TickLights(); _machine.Tick(); TickHovercars(); }
 			FollowMusic( ticks / 60f );
 		}
 		catch ( System.Exception e )
@@ -501,6 +503,7 @@ public sealed partial class PdDirector : Component, IPdWorld
 		var a = c.Args;
 		effect = true;
 		var me = Guard( self );
+		if ( CarryHovercar( self, c.Number, a ) is { } driven ) return driven;
 
 		switch ( c.Number )
 		{

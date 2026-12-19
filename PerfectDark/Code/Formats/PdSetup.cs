@@ -130,6 +130,11 @@ public sealed class PdPlacedObject
 	/// <summary>Its stops, doors and speeds, if it is a lift.</summary>
 	public PdLift Lift;
 
+	/// <summary>For a hovercar (or hoverbot): the script it runs, from its record's ai list number at 0x5c, or -1.</summary>
+	public int Script = -1;
+	public const int HovercarType = 0x37;
+	public const uint Hoverbot = 0x80000000;     // OBJFLAG_HOVERCAR_ISHOVERBOT
+
 	/// <summary>The locks it opens, if it is a key.</summary>
 	public uint KeyFlags;
 
@@ -497,6 +502,29 @@ public static class PdSetup
 	/// Patrol routes, from header word 0x14: rows of where a route's pads are listed, then its id.
 	/// A route's pads are 32-bit numbers ending at -1. Gives each route's pads by its id.
 	/// </summary>
+	/// <summary>The same paths in the setup's own order, with their flags (struct path +0x05), as hovercars walk them.</summary>
+	public static List<PdPath> ReadPathList( byte[] file )
+	{
+		var paths = new List<PdPath>();
+		if ( file is null || file.Length < 0x20 ) return paths;
+		long table = Be.U32( file, 0x14 );
+		for ( int i = 0; table != 0 && i < 1024 && table + i * 8 + 8 <= file.Length; i++ )
+		{
+			int row = (int)table + i * 8;
+			long at = Be.U32( file, row );
+			if ( at == 0 || at >= file.Length ) break;
+			var pads = new List<int>();
+			for ( long p = at; p + 4 <= file.Length && pads.Count < 256; p += 4 )
+			{
+				int pad = Be.S32( file, (int)p );
+				if ( pad < 0 ) break;
+				pads.Add( pad );
+			}
+			paths.Add( new PdPath( file[row + 4], file[row + 5], pads.ToArray() ) );
+		}
+		return paths;
+	}
+
 	public static Dictionary<int, int[]> ReadPaths( byte[] file )
 	{
 		var routes = new Dictionary<int, int[]>();
@@ -572,6 +600,7 @@ public static class PdSetup
 					Index = index,
 					Opens = type == PdPlacedObject.Door ? PdDoor.Read( file, at, index ) : null,
 					Lift = type == PdPlacedObject.LiftType ? PdLift.Read( file, at, index ) : null,
+					Script = type == PdPlacedObject.HovercarType && at + 0x60 <= file.Length ? (int)Be.U32( file, at + 0x5c ) : -1,
 					KeyFlags = type == PdPickup.Key ? PdKeys.ReadKeyFlags( file, at ) : 0,
 					Type = type,
 					Model = Be.S16( file, at + 4 ),
