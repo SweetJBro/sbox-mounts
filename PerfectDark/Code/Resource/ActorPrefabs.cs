@@ -112,6 +112,7 @@ internal sealed class GunPrefab( PdWeapon weapon, string title, int worldFile, s
 		// recoil angle in degrees, and the gun moves back towards the eye by the recoil distance per
 		// thousand of the way from where it is held to a point 1000 units ahead.
 		gun.KickBack = (1000 + weapon.ViewZ) * weapon.RecoilDistance / 1000 * ModelBuilding.Inches;
+		(gun.NoiseLeast, gun.NoiseMost, gun.NoiseStep, gun.NoiseFallBase, gun.NoiseFallRest) = (weapon.Noise.Least, weapon.Noise.Most, weapon.Noise.Step, weapon.Noise.FallBase, weapon.Noise.FallRest);
 		gun.KickUp = weapon.RecoilAngle;
 		(gun.KickOutTicks, gun.KickBackTicks) = (weapon.RecoilOutTicks, weapon.RecoilBackTicks);
 		return true;

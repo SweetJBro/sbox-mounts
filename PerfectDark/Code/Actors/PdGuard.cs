@@ -178,6 +178,12 @@ public sealed class PdGuard : BaseCombatNpc
 	/// <summary>Told when it is hurt, so that whoever runs its script can switch it to the one for that.</summary>
 	public System.Action Hurt { get; set; }
 
+	/// <summary>Told when it dies, and whether the player killed it.</summary>
+	public System.Action<bool> Died { get; set; }
+
+	/// <summary>How well it hears, in thousandths (the setup's hear scale); 1000 is the game's usual.</summary>
+	[Property] public int HearScale { get; set; } = 1000;
+
 	List<Vector3> _route;
 	int _next;
 
@@ -245,6 +251,7 @@ public sealed class PdGuard : BaseCombatNpc
 	protected override void OnDeath( IDamageable.DeathEvent death )
 	{
 		if ( Person && !IsDead ) Cry();
+		if ( !IsDead ) Died?.Invoke( death.DamageInfo?.Attacker?.Components.GetInAncestorsOrSelf<PlayerController>() is not null );
 		IsDead = true;
 		base.OnDeath( death );
 	}

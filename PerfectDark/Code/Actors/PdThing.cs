@@ -1,3 +1,4 @@
+using PerfectDark.Formats;
 namespace PerfectDark;
 
 /// <summary>
@@ -23,10 +24,55 @@ public sealed class PdThing : Component, Component.IPressable
 	/// <summary>"Use" on a door is the door's to answer; on anything else it is noted for the scripts.</summary>
 	public bool Press( Component.IPressable.Event e )
 	{
-		if ( GetComponent<PdDoorMover>() is { } door ) return door.Use();
+		if ( GetComponent<PdDoorMover>() is { } door ) return door.Press( e );
 		Activated = true;
 		return true;
 	}
 
 	public bool CanPress( Component.IPressable.Event e ) => !Destroyed;
+
+	/// <summary>The number of the character carrying it, or -1. It is dropped where they die.</summary>
+	[Property] public int HeldBy { get; set; } = -1;
+
+	/// <summary>The locks it opens, for a key.</summary>
+	[Property] public uint KeyFlags { get; set; }
+
+	/// <summary>The locks opened by every key the player has picked up.</summary>
+	public static uint HeldKeys( Scene scene )
+	{
+		uint held = 0;
+		// Picked-up things are switched off, which GetAllComponents passes over: look through every object.
+		foreach ( var go in scene.GetAllObjects( false ) )
+			if ( go.Components.Get<PdThing>( FindMode.EverythingInSelf ) is { Collected: true, Kind: PdPickup.Key } key ) held |= key.KeyFlags;
+		return held;
+	}
+
+	/// <summary>Picked up by the player: gone from the level and carried.</summary>
+	public bool Collected { get; set; }
+
+	/// <summary>
+	/// Keys and anything else the game lets the player pick up are taken by walking to them, as
+	/// objTestForPickup does. Weapons are s&box pickups of their own; ammo crates and shields are
+	/// left where they are, since the mount has no ammo or shield to give from them.
+	/// </summary>
+	protected override void OnUpdate()
+	{
+		if ( Collected || Destroyed || IsProxy ) return;
+		if ( Kind is PdPickup.Weapon or PdPickup.AmmoCrate or PdPickup.MultiAmmoCrate or PdPickup.Shield ) return;
+		if ( !PdPickup.Collectable( Kind, ObjectFlags ) ) return;
+
+		var player = Scene.GetAllComponents<PlayerController>().FirstOrDefault();
+		if ( !player.IsValid() ) return;
+		var d = (WorldPosition - player.WorldPosition) / ModelBuilding.Inches;
+		if ( !PdPickup.InReach( d.y, d.z, d.x ) ) return;
+
+		var line = Scene.Trace.Ray( player.WorldPosition + Vector3.Up * 40, WorldPosition + Vector3.Up * 4 )
+			.IgnoreGameObjectHierarchy( player.GameObject ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "trigger" ).Run();
+		if ( line.Hit && (ObjectFlags2 & PickupWithoutLine) == 0 ) return;
+
+		Collected = true;
+		GameObject.Enabled = false;
+	}
+
+	const uint PickupWithoutLine = 0x00001000;     // OBJFLAG2_PICKUPWITHOUTLOS
 }

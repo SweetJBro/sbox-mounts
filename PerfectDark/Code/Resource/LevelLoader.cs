@@ -294,6 +294,26 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 	}
 
 	/// <summary>One of the game's sounds as an event, by the game's name for it; null for none.</summary>
+	/// <summary>
+	/// Something a character carries (OBJFLAG_ASSIGNEDTOCHR, its pad naming the character): built
+	/// hidden, to be dropped where that character dies. Only what the player could pick up from
+	/// there is built; carried guns are the guards' own sidearms.
+	/// </summary>
+	void Carried( GameObject world, PdPlacedObject placed, IReadOnlyList<PdModelEntry> table )
+	{
+		if ( placed.Type == PdPickup.Weapon || !PdPickup.Collectable( placed.Type, placed.Flags ) ) return;
+		if ( placed.Model < 0 || placed.Model >= table.Count ) return;
+		int file = table[placed.Model].File;
+		if ( Host.ModelPath( file ) is not { } path || Model.Load( path ) is not { IsError: false } model ) return;
+
+		float built = PdModelTable.ScaleOfFile( table, file, GameMount.BodyScale );
+		var go = new GameObject( false, Host.Rom.FileName( file ) ) { Parent = world };
+		go.WorldScale = table[placed.Model].Scale * placed.ExtraScale / built;
+		var thing = go.AddComponent<PdThing>();
+		(thing.Index, thing.Kind, thing.Pad, thing.ObjectFlags, thing.KeyFlags, thing.HeldBy) = (placed.Index, placed.Type, -1, placed.Flags, placed.KeyFlags, placed.Pad);
+		go.AddComponent<ModelRenderer>().Model = model;
+	}
+
 	SoundEvent DoorSound( int name )
 	{
 		if ( name == 0 ) return null;
@@ -391,6 +411,7 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 			guard.Team = person.Team;
 			guard.Squadron = person.Squadron;
 			if ( person.ViewDistance > 0 ) guard.ViewDistance = person.ViewDistance;
+			if ( person.HearScale > 0 ) guard.HearScale = person.HearScale;
 			placed++;
 		}
 		Log.Info( $"{stage.Name}: placed {placed} characters, {armed} with a gun in hand; {failed} could not be made" );
@@ -446,8 +467,10 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 		int put = 0, missing = 0;
 		var doors = new Dictionary<int, PdDoorMover>();
 		var partners = new List<(PdDoorMover Door, int Other)>();
+		var lifts = new List<(PdLiftMover Lift, PdLift Record)>();
 		foreach ( var placed in objects )
 		{
+			if ( (placed.Flags & PdPlacedObject.HeldByCharacter) != 0 ) { Carried( world, placed, table ); continue; }
 			if ( (placed.Flags & elsewhere) != 0 || placed.Pad < 0 || placed.Pad >= pads.Count ) continue;
 			if ( placed.Model < 0 || placed.Model >= table.Count ) continue;
 			if ( placed.LeftOutOf( System.Math.Clamp( PdGun.Difficulty, 0, 2 ) ) ) continue;
@@ -480,7 +503,7 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 			var up = ModelBuilding.Point( m[3], m[4], m[5], 1 );
 			if ( forward.Length < 0.0001f || up.Length < 0.0001f || left.Length < 0.0001f ) continue;
 
-			var go = new GameObject( true, Host.Rom.FileName( file ) ) { Parent = world, IsStatic = placed.Opens is null };
+			var go = new GameObject( true, Host.Rom.FileName( file ) ) { Parent = world, IsStatic = placed.Opens is null && placed.Lift is null };
 			go.WorldPosition = ModelBuilding.Point( m[9], m[10], m[11], ModelBuilding.Inches );
 			go.WorldRotation = Rotation.LookAt( forward.Normal, up.Normal );
 			go.WorldScale = new Vector3( forward.Length, left.Length, up.Length ) / built;
@@ -491,6 +514,7 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 			thing.Kind = placed.Type;
 			thing.Pad = placed.Pad;
 			thing.ObjectFlags = placed.Flags;
+			thing.KeyFlags = placed.KeyFlags;
 
 			var shown = go.AddComponent<ModelRenderer>();
 			shown.Model = model;
@@ -516,7 +540,9 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 				door.Accel = System.Math.Max( record.AccelPerSecond, 0 );
 				door.Automatic = record.Automatic;
 				door.CloseAfter = record.CloseAfterSeconds;
-				door.NeedsKey = record.KeyFlags != 0;
+				door.KeyFlags = record.KeyFlags;
+				door.Flags2 = placed.Flags2;
+				(door.Pad, door.Flip) = (pad, record.Flip);
 
 				foreach ( int name in PdDoorSounds.Opening( record.SoundKind ) ) door.OpeningSounds.Add( DoorSound( name ) );
 				foreach ( int name in PdDoorSounds.Closing( record.SoundKind ) ) door.ClosingSounds.Add( DoorSound( name ) );
@@ -526,11 +552,35 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 				doors[placed.Index] = door;
 				if ( record.Sibling >= 0 ) partners.Add( (door, record.Sibling) );
 			}
+
+			if ( placed.Lift is { } liftRecord && liftRecord.Stops[0] >= 0 && liftRecord.Stops[0] < pads.Count )
+			{
+				var lift = go.AddComponent<PdLiftMover>();
+				var first = pads[liftRecord.Stops[0]];
+				var origin = ModelBuilding.Point( first.X, first.Y, first.Z, ModelBuilding.Inches );
+				for ( int i = 0; i < 4; i++ )
+				{
+					int stop = liftRecord.Stops[i];
+					bool used = stop >= 0 && stop < pads.Count;
+					lift.Used.Add( used );
+					lift.Stops.Add( used ? ModelBuilding.Point( pads[stop].X, pads[stop].Y, pads[stop].Z, ModelBuilding.Inches ) - origin : Vector3.Zero );
+					lift.Doors.Add( null );
+				}
+				lift.Accel = liftRecord.Accel;
+				lift.MostSpeed = liftRecord.MostSpeed;
+				foreach ( int name in PdDoorSounds.Opening( liftRecord.SoundKind ) ) lift.SetOffSounds.Add( DoorSound( name ) );
+				lift.ArriveSound = DoorSound( PdDoorSounds.Opened( liftRecord.SoundKind ) );
+				lifts.Add( (lift, liftRecord) );
+			}
 		}
 
 		foreach ( var (door, other) in partners )
 			if ( doors.TryGetValue( other, out var partner ) ) door.Partner = partner;
+		foreach ( var (lift, record) in lifts )
+			for ( int i = 0; i < 4; i++ )
+				if ( record.Doors[i] >= 0 && doors.TryGetValue( record.Doors[i], out var liftDoor ) )
+					(lift.Doors[i], liftDoor.Lift, liftDoor.LiftStop) = (liftDoor, lift, i);
 
-		Log.Info( $"{stage.Name}: placed {put} of {objects.Count} objects; {missing} had no model that would load; {doors.Count} doors open" );
+		Log.Info( $"{stage.Name}: placed {put} of {objects.Count} objects; {missing} had no model that would load; {doors.Count} doors open, {lifts.Count} lifts" );
 	}
 }

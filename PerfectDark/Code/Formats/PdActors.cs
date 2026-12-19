@@ -42,6 +42,9 @@ public sealed class PdWeapon
 	/// <summary>How far back and how far up the gun jumps when fired, in the game's own figures.</summary>
 	public float RecoilDistance, RecoilAngle;
 
+	/// <summary>How loud it is, from its first function's noise settings.</summary>
+	public PdNoise Noise = PdNoise.Silent;
+
 	/// <summary>How many ticks of a sixtieth of a second the kick takes going out and coming back.</summary>
 	public int RecoilOutTicks, RecoilBackTicks;
 
@@ -145,6 +148,8 @@ public static class PdWeaponTable
 				MuzzleZ = Float( data, o + 0x28 ),
 				SpecialLight = (Be.U32( data, o + 0x4c ) & 0x8000) != 0,
 			};
+			if ( Offset( data, Be.U32( data, f + 0x08 ), 0x14 ) is int noise and >= 0 )
+				gun.Noise = new PdNoise( Float( data, noise ), Float( data, noise + 4 ), Float( data, noise + 8 ), Float( data, noise + 0x0c ), Float( data, noise + 0x10 ) );
 			gun.EquipAnimation = Script( data, Be.U32( data, o + 0x04 ), gun.EquipSounds, gun.EquipParts, out _, out gun.EquipRate, 0 );
 			gun.FireAnimation = Script( data, Be.U32( data, f + 0x0c ), gun.FireSounds, gun.FireParts, out _, out gun.FireRate, 0 );
 

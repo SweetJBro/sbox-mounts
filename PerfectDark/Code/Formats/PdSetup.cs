@@ -126,6 +126,14 @@ public sealed class PdPlacedObject
 
 	/// <summary>How it opens, if it is a door.</summary>
 	public PdDoor Opens;
+
+	/// <summary>Its stops, doors and speeds, if it is a lift.</summary>
+	public PdLift Lift;
+
+	/// <summary>The locks it opens, if it is a key.</summary>
+	public uint KeyFlags;
+
+	public const int LiftType = 0x30;
 }
 
 /// <summary>
@@ -223,7 +231,7 @@ public sealed class PdIntro
 public sealed class PdDoor
 {
 	public const int Slides = 0, Rises = 4, Swings = 5;
-	const int AutomaticFlag = 0x0010;
+	const int AutomaticFlag = 0x0010, FlipFlag = 0x0008;
 
 	/// <summary>0 slides sideways, 4 rises, 5 swings; the game has a few rarer kinds.</summary>
 	public int Kind;
@@ -235,6 +243,9 @@ public sealed class PdDoor
 
 	/// <summary>Opens when someone comes near, without being asked.</summary>
 	public bool Automatic;
+
+	/// <summary>DOORFLAG_FLIP: its front is the other side from its pad's normal.</summary>
+	public bool Flip;
 
 	/// <summary>Which keys it needs. Zero is unlocked.</summary>
 	public uint KeyFlags;
@@ -262,6 +273,7 @@ public sealed class PdDoor
 			DecelPerSecond = Be.S32( file, at + 0x68 ) / 65536000f * 3600,
 			SpeedPerSecond = Be.S32( file, at + 0x6C ) / 65536f * 60,
 			Automatic = (flags & AutomaticFlag) != 0,
+			Flip = (flags & FlipFlag) != 0,
 			KeyFlags = Be.U32( file, at + 0x74 ),
 			CloseAfterSeconds = Be.S32( file, at + 0x78 ) / 60f,
 			Sibling = sibling == 0 ? -1 : index + sibling,
@@ -558,6 +570,8 @@ public static class PdSetup
 				{
 					Index = index,
 					Opens = type == PdPlacedObject.Door ? PdDoor.Read( file, at, index ) : null,
+					Lift = type == PdPlacedObject.LiftType ? PdLift.Read( file, at, index ) : null,
+					KeyFlags = type == PdPickup.Key ? PdKeys.ReadKeyFlags( file, at ) : 0,
 					Type = type,
 					Model = Be.S16( file, at + 4 ),
 					Pad = Be.S16( file, at + 6 ),

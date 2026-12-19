@@ -1,3 +1,4 @@
+using PerfectDark.Formats;
 namespace PerfectDark;
 
 /// <summary>
@@ -50,6 +51,14 @@ public sealed class PdGun : BaseCombatWeapon
 	[Property] public int KickOutTicks { get; set; }
 	[Property] public int KickBackTicks { get; set; }
 
+	/// <summary>How loud the gun is, from its first function's noise settings.</summary>
+	[Property] public float NoiseLeast { get; set; }
+	[Property] public float NoiseMost { get; set; }
+	[Property] public float NoiseStep { get; set; }
+	[Property] public float NoiseFallBase { get; set; } = 1;
+	[Property] public float NoiseFallRest { get; set; } = 6;
+	PdNoise Noise => new( NoiseLeast, NoiseMost, NoiseStep, NoiseFallBase, NoiseFallRest );
+
 	/// <summary>The gun as it lies in the world to be picked up. Not drawn while someone holds it.</summary>
 	[Property] public ModelRenderer PickupRenderer { get; set; }
 
@@ -57,7 +66,12 @@ public sealed class PdGun : BaseCombatWeapon
 	protected override void OnShootEffects( ShotEffect shot )
 	{
 		base.OnShootEffects( shot );
-		if ( Holder is PlayerController ) return;
+		if ( Holder is PlayerController )
+		{
+			// The level's scripts hear the shot and notice where it went.
+			if ( !shot.NoEvents ) PdDirector.Of( Scene )?.PlayerFired( Noise, shot.Origin ?? WorldPosition, shot.HitPosition, shot.HitObject );
+			return;
+		}
 		GameObject.Parent?.Components.Get<PdGunfireFlash>( FindMode.EverythingInSelfAndDescendants )?.Flash();
 	}
 

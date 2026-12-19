@@ -22,7 +22,7 @@ namespace PerfectDark;
 /// squads) is native code in the game, not script, and is not rebuilt: a character told to
 /// attack fights with s&box's stock combat.
 /// </summary>
-public sealed class PdDirector : Component, IPdWorld
+public sealed partial class PdDirector : Component, IPdWorld
 {
 	[Property] public string Stage { get; set; }
 	[Property] public int SetupFile { get; set; } = -1;
@@ -106,7 +106,9 @@ public sealed class PdDirector : Component, IPdWorld
 			var level = PdScripts.ReadLevel( setup, lengths );
 			_machine = new PdMachine( level, PdScripts.ReadShared( rom.DataSegment, lengths ), lengths, this );
 
-			foreach ( var thing in Scene.GetAllComponents<PdThing>() ) _things[thing.Index] = thing;
+			// Hidden ones too: what characters carry is there from the start, out of sight.
+			foreach ( var go in Scene.GetAllObjects( false ) )
+				if ( go.Components.Get<PdThing>( FindMode.EverythingInSelf ) is { } thing ) _things[thing.Index] = thing;
 
 			_player = _machine.Add( 5000, -1 );
 			_player.IsPlayer = true;
@@ -160,7 +162,8 @@ public sealed class PdDirector : Component, IPdWorld
 		actor.Squadron = guard.Squadron;
 		actor.Settings[0x0093] = guard.ViewDistance;
 		guard.Scripted = true;
-		guard.Hurt = () => _machine?.Shot( actor );
+		guard.Hurt = () => { _machine?.Shot( actor ); Witnessed( actor, false ); };
+		guard.Died = byPlayer => Killed( actor, byPlayer );
 		_guards[number] = guard;
 		return actor;
 	}
@@ -175,7 +178,7 @@ public sealed class PdDirector : Component, IPdWorld
 
 		try
 		{
-			for ( int i = 0; i < ticks; i++ ) _machine.Tick();
+			for ( int i = 0; i < ticks; i++ ) { Listen(); _machine.Tick(); }
 			FollowMusic( ticks / 60f );
 		}
 		catch ( System.Exception e )
@@ -383,6 +386,9 @@ public sealed class PdDirector : Component, IPdWorld
 		return Effect( PdSoundMap.Resolve( rom.DataSegment, name ) ) is { } effect ? Sound.Play( effect, where ) : null;
 	}
 
+	/// <summary>Puts one of the game's own lines on screen, by its text number.</summary>
+	public void Tell( int number ) { if ( Text( number ) is { } words ) Say( words ); }
+
 	string Text( int number )
 	{
 		if ( number <= 0 || number == 0xFFFF || _mount?.Rom is not { } rom ) return null;
@@ -516,9 +522,10 @@ public sealed class PdDirector : Component, IPdWorld
 			case 0x006C: Door( a[0] )?.Ask( true, true ); return PdOutcome.Done;
 			case 0x006D: Door( a[0] )?.Ask( false, true ); return PdOutcome.Done;
 			case 0x00E8: Door( a[0] )?.SnapOpen(); return PdOutcome.Done;
-			case 0x0070: { if ( Door( a[0] ) is { } door ) door.LockBits |= a[1]; return PdOutcome.Done; }
-			case 0x0071: { if ( Door( a[0] ) is { } door ) door.LockBits &= ~a[1]; return PdOutcome.Done; }
-			case 0x0072: return If( Door( a[0] ) is { } locked && (locked.LockBits & a[1]) != 0 );
+			// Locks are the door's key flags, the same ones keys answer (aiLockDoor, aiUnlockDoor, aiIfDoorLocked).
+			case 0x0070: { if ( Door( a[0] ) is { } door ) door.KeyFlags |= (uint)a[1]; return PdOutcome.Done; }
+			case 0x0071: { if ( Door( a[0] ) is { } door ) door.KeyFlags &= ~(uint)a[1]; return PdOutcome.Done; }
+			case 0x0072: return If( Door( a[0] ) is { } locked && (locked.KeyFlags & (uint)a[1]) == (uint)a[1] );
 			case 0x006E:
 			{
 				if ( Door( a[0] ) is not { } door ) return PdOutcome.False;
@@ -684,8 +691,8 @@ public sealed class PdDirector : Component, IPdWorld
 			case 0x0024: me?.Fight( null ); me?.Halt(); return PdOutcome.Done;
 
 			// What a character can see and how far things are
-			case 0x0035: return If( Notices( self ) );
-			case 0x003F: case 0x017A: return If( CanSee( Body( self ), Body( m.Resolve( self, PdMachine.TargetPerson ) ) ) );
+			case 0x0035: return If( Seen( self, Notices( self ) ) );
+			case 0x003F: case 0x017A: return If( Seen( self, CanSee( Body( self ), Body( m.Resolve( self, PdMachine.TargetPerson ) ) ) ) );
 			case 0x0045: return If( CanSee( Body( self ), Body( m.Resolve( self, a[0] ) ) ) );
 			case 0x0052: case 0x01D7: return If( Place( self, out var d1 ) && Place( m.Resolve( self, PdMachine.TargetPerson ), out var t1 ) && d1.Distance( t1 ) < Units( a[0] * Tens ) );
 			case 0x0053: case 0x01D8: return If( Place( self, out var d2 ) && Place( m.Resolve( self, PdMachine.TargetPerson ), out var t2 ) && d2.Distance( t2 ) > Units( a[0] * Tens ) );
@@ -700,6 +707,43 @@ public sealed class PdDirector : Component, IPdWorld
 			case 0x016A: return If( Place( m.Resolve( self, a[0] ), out var high ) && (a[2] == 0 ? high.z < Units( (short)a[1] ) : high.z > Units( (short)a[1] )) );
 			case 0x005B: return If( a[1] == 0 && Place( m.Resolve( self, a[0] ), out var inside ) && InRoom( self, inside, a[2] ) );
 			case 0x005C: return If( Place( m.Resolve( self, PdMachine.TargetPerson ), out var targetAt ) && InRoom( self, targetAt, a[0] ) );
+			// Hearing, seeing what happens to others, and where the target is looking
+			case 0x003C: return If( _hearing.Contains( self.Number ) );
+			case 0x0043: return If( SawRecently( self ) );
+			case 0x0044: return If( HeardRecently( self ) );
+			case 0x003D: return If( SawInjury( self, a[0] ) );
+			case 0x003E: return If( SawDeath( self, a[0] ) );
+			case 0x004B: return If( NearMiss( self ) );
+			case 0x004A: return If( TargetAimingAtMe( self ) );
+			case 0x0041: return If( NearlyInTargetsSight( self, a[0] ) );
+			case 0x004D: return If( TurnToTarget( self, out var left ) && left < a[0] * PdSight.Tau / 256 );
+			case 0x004F: return If( TurnToTarget( self, out var right ) && right > a[0] * PdSight.Tau / 256 );
+			case 0x004E: return If( a[2] == 0 && (a[1] != 0 ? InTargetsView( self, a[0] ) : LevelWithTarget( self, a[0] )) );
+			case 0x00FC: return If( _kills > a[0] );
+			case 0x01BF: { if ( Body( m.Resolve( self, a[1] ) ) is { } moved && Pad( self, a[0], out var to ) ) moved.WorldPosition = to; return PdOutcome.Done; }
+			case 0x01DE: return PdOutcome.False;     // one player
+
+			// Carrying things: what the player has picked up, or been given by a script
+			case 0x005D: return If( m.Resolve( self, a[0] ) is { IsPlayer: true } && Thing( a[1] ) is { Collected: true } );
+			case 0x006A:
+			{
+				if ( m.Resolve( self, a[1] ) is { IsPlayer: true } && Thing( a[0] ) is { } given ) { given.Collected = true; given.GameObject.Enabled = false; }
+				return PdOutcome.Done;
+			}
+
+			// Lifts. Activating one only tells the game's route-finding which lift serves which pads.
+			case 0x018D: return PdOutcome.Done;
+			case 0x0188: return If( Thing( a[0] )?.GetComponent<PdLiftMover>() is { } still && still.Stationary );
+			case 0x0189: Thing( a[0] )?.GetComponent<PdLiftMover>()?.GoTo( a[1] ); return PdOutcome.Done;
+			case 0x018A: return If( Thing( a[0] )?.GetComponent<PdLiftMover>() is { } lift && lift.At == a[1] && lift.Stationary );
+
+			// Squadrons
+			case 0x0131: RaiseSquadAlert( self, a[0] ); return PdOutcome.Done;
+			case 0x0152: return If( SquadCount( a[1] ) > a[0] );
+			// No one has a shield here, so any amount is more than theirs (chrGetShield gives 0).
+			case 0x010F: return If( m.Resolve( self, a[0] ) is not null && a[1] > 0 );
+			case 0x01BE: return PdOutcome.False;     // no gadgets in hand here
+
 			case 0x0128:
 			{
 				if ( !Place( self, out var mine ) || !Place( _player, out var theirs ) || mine.Distance( theirs ) > Units( a[0] * Tens ) || !CanSee( Body( self ), Body( _player ) ) ) return PdOutcome.False;
@@ -724,7 +768,7 @@ public sealed class PdDirector : Component, IPdWorld
 			// Housekeeping the game needs and this does not
 			case 0x01B3: case 0x01B5: case 0x0145: case 0x0146: case 0x01E0: case 0x0148: case 0x0185: case 0x01A1: case 0x01A0:
 			case 0x000A: case 0x0132: case 0x0136: case 0x0124: case 0x013C: case 0x013E: case 0x01C5:
-			case 0x0028: case 0x0029: case 0x0068: case 0x0069: case 0x006A: case 0x0025: case 0x01AD: case 0x01AE: case 0x01AF:
+			case 0x0028: case 0x0029: case 0x0068: case 0x0069: case 0x0025: case 0x01AD: case 0x01AE: case 0x01AF:
 			case 0x01A3: case 0x00FB: case 0x00FE: case 0x00DC: case 0x01B8: case 0x01DC: case 0x0019: case 0x001A: case 0x016E:
 				return PdOutcome.Done;
 
