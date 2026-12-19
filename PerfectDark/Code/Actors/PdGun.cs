@@ -59,6 +59,77 @@ public sealed class PdGun : BaseCombatWeapon
 	[Property] public float NoiseFallRest { get; set; } = 6;
 	PdNoise Noise => new( NoiseLeast, NoiseMost, NoiseStep, NoiseFallBase, NoiseFallRest );
 
+	/// <summary>What the right mouse button does, from the gun's second function: nothing, shoot another way, or swing (PdWeapon's Second).</summary>
+	[Property] public int Second { get; set; }
+	[Property] public float SecondDamage { get; set; } = 10;
+	[Property] public SoundEvent SecondSound { get; set; }
+
+	/// <summary>How far a swing reaches.</summary>
+	[Property] public float SecondRange { get; set; } = 24;
+
+	public override bool CanSecondaryAttack() => Second != PdWeapon.SecondNone && NextSecondaryFire <= 0 && (Second == PdWeapon.SecondSwings ? !IsReloading : CanPrimaryAttack());
+
+	public override void SecondaryAttack()
+	{
+		if ( Second == PdWeapon.SecondShoots )
+		{
+			// Shot the second way: its own damage, sound and rate, from the same magazine.
+			var (shots, sound, delay) = (Ballistics, AttackSound, PrimaryDelay);
+			var second = shots;
+			second.Damage = SecondDamage;
+			(Ballistics, AttackSound, PrimaryDelay) = (second, SecondSound ?? sound, SecondaryDelay);
+			try { base.PrimaryAttack(); }
+			finally { (Ballistics, AttackSound, PrimaryDelay) = (shots, sound, delay); }
+			SetNextSecondaryFire( SecondaryDelay );
+			return;
+		}
+
+		// A swing: whatever is just ahead, within its reach, is struck.
+		SetNextSecondaryFire( SecondaryDelay );
+		SetNextPrimaryFire( SecondaryDelay );
+		var aim = AimRay;
+		var hit = Scene.Trace.Ray( aim, SecondRange ).IgnoreGameObjectHierarchy( Owner?.GameObject ?? GameObject ).WithoutTags( "trigger" ).Run();
+		if ( !hit.Hit || !hit.GameObject.IsValid() ) return;
+		if ( hit.GameObject.Components.GetInAncestorsOrSelf<IDamageable>() is { } struck )
+			struck.OnDamage( new DamageInfo( SecondDamage, Attacker, GameObject ) { Position = hit.HitPosition } );
+	}
+
+	/// <summary>
+	/// The mount's own aimer for these guns: a small box, open at its corners, and faint guide lines
+	/// out from it. It closes in and turns red over someone living, as the game's own sight does.
+	/// </summary>
+	public override void DrawCrosshair( Painter painter, Vector2 center )
+	{
+		using var scope = painter.Scope();
+		float unit = Screen.Height / 360f;
+		bool onSomeone = OnSomeone();
+		float half = (onSomeone ? 5 : 7) * unit, open = (onSomeone ? 2.5f : 3.5f) * unit;
+		var colour = onSomeone ? new Color( 1f, 0.25f, 0.2f, 0.85f ) : new Color( 0.55f, 1f, 0.6f, 0.8f );
+
+		painter.BlendMode = BlendMode.Normal;
+		painter.Stroke = Stroke.Solid( colour.WithAlpha( 0.18f ), 1 );
+		float reach = 60 * unit;
+		painter.Line( center + new Vector2( -half - reach, 0 ), center + new Vector2( -half - 2, 0 ) );
+		painter.Line( center + new Vector2( half + 2, 0 ), center + new Vector2( half + reach, 0 ) );
+		painter.Line( center + new Vector2( 0, -half - reach ), center + new Vector2( 0, -half - 2 ) );
+		painter.Line( center + new Vector2( 0, half + 2 ), center + new Vector2( 0, half + reach ) );
+
+		painter.Stroke = Stroke.Solid( colour, 1.5f );
+		foreach ( var (sx, sy) in new[] { (-1f, -1f), (1f, -1f), (-1f, 1f), (1f, 1f) } )
+		{
+			var corner = center + new Vector2( sx * half, sy * half );
+			painter.Line( corner, corner - new Vector2( sx * (half - open), 0 ) );
+			painter.Line( corner, corner - new Vector2( 0, sy * (half - open) ) );
+		}
+	}
+
+	bool OnSomeone()
+	{
+		var aim = AimRay;
+		var hit = Scene.Trace.Ray( aim, 20000 ).IgnoreGameObjectHierarchy( Owner?.GameObject ?? GameObject ).WithoutTags( "trigger" ).Run();
+		return hit.Hit && hit.GameObject.IsValid() && hit.GameObject.Components.GetInAncestorsOrSelf<PdGuard>() is { IsDead: false, Person: true };
+	}
+
 	/// <summary>The gun as it lies in the world to be picked up. Not drawn while someone holds it.</summary>
 	[Property] public ModelRenderer PickupRenderer { get; set; }
 
@@ -73,6 +144,11 @@ public sealed class PdGun : BaseCombatWeapon
 			return;
 		}
 		GameObject.Parent?.Components.Get<PdGunfireFlash>( FindMode.EverythingInSelfAndDescendants )?.Flash();
+
+		// A guard's shot that strikes a player: its scripts may ask whether it hurt its target.
+		if ( !shot.NoEvents && shot.HitObject.IsValid() && shot.HitObject.Components.GetInAncestorsOrSelf<PlayerController>() is not null
+			&& Components.GetInAncestorsOrSelf<PdGuard>() is { } shooter )
+			PdDirector.Of( Scene )?.HitPlayer( shooter );
 	}
 
 	protected override void OnUpdate()

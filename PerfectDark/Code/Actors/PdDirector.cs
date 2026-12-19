@@ -756,6 +756,15 @@ public sealed partial class PdDirector : Component, IPdWorld
 		switch ( c.Number )
 		{
 			// The lighting, weather and look of the place
+			// if_ammo_quantity_lt: how much of one kind of ammo a player carries, not counting what is loaded (bgunGetAmmoCount).
+			case 0x00EB:
+			{
+				if ( _machine.Resolve( self, a[0] ) is not { IsPlayer: true } ) return PdOutcome.False;
+				var kind = GameResource.Load<BaseAmmoResource>( $"mount://perfectdark/ammo/{a[1]}.ammo" );
+				var player = Scene.GetAllComponents<PlayerController>().FirstOrDefault();
+				var carried = player?.Components.Get<BaseInventoryComponent>( FindMode.EverythingInSelfAndDescendants );
+				return If( kind is not null && carried is not null && carried.GetAmmo( kind ) < (sbyte)a[2] );
+			}
 			// set_lights_state: a room, or 10000 plus a pad whose room is meant (aiSetLights, chrGetPadRoom).
 			case 0x0102:
 			{

@@ -87,6 +87,17 @@ public sealed partial class PdDirector
 	}
 
 	/// <summary>A guard was killed, by the player or not.</summary>
+	/// <summary>A guard has shot a player: marked as having hurt its target, if that was its target (chrDamage).</summary>
+	internal void HitPlayer( PdGuard shooter )
+	{
+		foreach ( var (number, guard) in _guards )
+		{
+			if ( guard != shooter || !_machine.Actors.TryGetValue( number, out var actor ) ) continue;
+			if ( _machine.Resolve( actor, PdMachine.TargetPerson ) is { IsPlayer: true } ) actor.ChrFlags |= PdMachine.InjuredTarget;
+			return;
+		}
+	}
+
 	void Killed( PdActor victim, bool byPlayer )
 	{
 		if ( byPlayer ) _kills++;

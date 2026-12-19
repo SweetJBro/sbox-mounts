@@ -220,6 +220,9 @@ public sealed class PdMachine
 	/// <summary>Its room's lights have gone down (the darkroomthing chraction sets).</summary>
 	public void Darkened( PdActor actor ) => actor.DarkPending = true;
 
+	/// <summary>Set on a character that has hurt its target (CHRCFLAG_INJUREDTARGET).</summary>
+	public const uint InjuredTarget = 0x80000000;
+
 	const uint InDarkRoom = 0x00000400, SearchSameRoom = 0x10000000;     // CHRFLAG1_INDARKROOM, CHRFLAG1_SEARCHSAMEROOM
 
 	public void Shot( PdActor actor )
@@ -446,6 +449,14 @@ public sealed class PdMachine
 			case 0x01C1: self.PunchDodgeScript = a[0]; return PdOutcome.Done;
 			case 0x01C2: self.AimedAtScript = a[0]; return PdOutcome.Done;
 			case 0x01C3: self.DarkScript = a[0]; return PdOutcome.Done;
+			case 0x0165:
+			{
+				// if_chr_injured_target: asked, and forgotten (aiIfChrInjured).
+				var who = Resolve( self, a[0] );
+				if ( who is null || (who.ChrFlags & InjuredTarget) == 0 ) return PdOutcome.False;
+				who.ChrFlags &= ~InjuredTarget;
+				return PdOutcome.True;
+			}
 			case 0x01C4: self.PlayerDeadScript = a[0]; return PdOutcome.Done;
 			case 0x014A: return PdOutcome.True;
 

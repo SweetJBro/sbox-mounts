@@ -129,10 +129,24 @@ internal sealed class GunPrefab( PdWeapon weapon, string title, int worldFile, s
 		gun.AttackSound = sound;
 		gun.HoldType = model is not null && model.Bounds.Size.Length > 22 ? WeaponHolds.Rifle : WeaponHolds.Pistol;
 
+		// The right mouse button: the gun's second function, shooting another way or swinging.
+		gun.Second = weapon.Second;
+		gun.SecondaryAutomatic = weapon.SecondAutomatic;
+		gun.SecondaryDelay = System.Math.Clamp( weapon.SecondDelay, 0.03f, 2 );
+		gun.SecondDamage = Damage( weapon.SecondDamage );
+		gun.SecondRange = weapon.SecondRange * ModelBuilding.Inches;
+		gun.SecondSound = weapon.Second == PdWeapon.SecondShoots && weapon.SecondSound != weapon.Sound && host is not null ? SecondSoundOf( host, weapon.SecondSound ) : null;
+
 		var shots = gun.Ballistics;
 		shots.Damage = Damage( weapon.Damage );
 		shots.Pellets = 1;
 		gun.Ballistics = shots;
+	}
+
+	static SoundEvent SecondSoundOf( GameMount host, int sound )
+	{
+		int number = PdSoundMap.Resolve( host.Rom.DataSegment, sound );
+		return number >= 1 ? GameResource.Load<SoundEvent>( $"mount://{host.Ident}/sounds/sfx/{number:0000}.vsnd/play.sound" ) : null;
 	}
 
 	/// <summary>The gun as you see it: in your own view, or in a holder's hand.</summary>

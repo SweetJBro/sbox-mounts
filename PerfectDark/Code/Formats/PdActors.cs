@@ -57,6 +57,15 @@ public sealed class PdWeapon
 	/// <summary>WEAPONFLAG_00008000, "special environment mapping": the gun is lit from the other side.</summary>
 	public bool SpecialLight;
 
+	/// <summary>What its second function does: nothing the mount does yet, shoot, or swing (struct weapon's functions[1]).</summary>
+	public const int SecondNone = 0, SecondShoots = 1, SecondSwings = 3;
+	public int Second;
+
+	/// <summary>The second function's damage, time between uses, whether it keeps firing, its sound, and a swing's reach in game units.</summary>
+	public float SecondDamage = 1, SecondDelay = 0.25f, SecondRange;
+	public bool SecondAutomatic;
+	public int SecondSound;
+
 	/// <summary>Rounds in a magazine (0 if it has none) and the game's number for the kind of round.</summary>
 	public int ClipSize, AmmoKind;
 
@@ -160,6 +169,7 @@ public static class PdWeaponTable
 				gun.ReloadAnimation = Script( data, Be.U32( data, ammo + 0x0c ), gun.ReloadSounds, gun.ReloadParts, out gun.ReloadsOneAtATime, out gun.ReloadRate, 0 );
 			}
 
+			ReadSecond( data, o, gun );
 			gun.HiddenParts.AddRange( Visibility( data, Be.U32( data, o + 0x3c ) ) );
 
 			guns.Add( gun );
@@ -195,6 +205,39 @@ public static class PdWeaponTable
 		for ( int flash = 0x5a; flash <= 0x5c; flash++ ) hidden.Add( flash );
 		return new List<int>( hidden );
 	}
+
+	/// <summary>
+	/// The gun's second function: shooting (weaponfunc_shoot's damage at +0x1c, recovery at +0x18,
+	/// sound at +0x3a, rounds a minute at +0x44 if automatic) or a swing (weaponfunc_melee's damage
+	/// and range at +0x14 and +0x18).
+	/// </summary>
+	static void ReadSecond( byte[] data, int record, PdWeapon gun )
+	{
+		int f = Offset( data, Be.U32( data, record + 0x18 ), FunctionBytes );
+		if ( f < 0 ) return;
+		uint type = Be.U32( data, f );
+		if ( type is ShootsOnce or ShootsOn )
+		{
+			float damage = BitConverter.Int32BitsToSingle( Be.S32( data, f + 0x1c ) );
+			float perMinute = type == ShootsOn ? BitConverter.Int32BitsToSingle( Be.S32( data, f + 0x44 ) ) : 0;
+			int recovery = data[f + 0x18];
+			gun.Second = PdWeapon.SecondShoots;
+			gun.SecondAutomatic = type == ShootsOn;
+			gun.SecondDamage = float.IsFinite( damage ) && damage > 0 ? damage : 1;
+			gun.SecondSound = Be.U16( data, f + 0x3a );
+			gun.SecondDelay = perMinute >= 30 && perMinute <= 6000 ? 60 / perMinute : recovery > 0 && recovery < 128 ? recovery / 60f : 0.25f;
+		}
+		else if ( type == Swings )
+		{
+			float damage = Float( data, f + 0x14 ), range = Float( data, f + 0x18 );
+			gun.Second = PdWeapon.SecondSwings;
+			gun.SecondDamage = float.IsFinite( damage ) && damage > 0 ? damage : 1;
+			gun.SecondRange = float.IsFinite( range ) && range > 0 && range < 2000 ? range : 60;
+			gun.SecondDelay = 0.5f;
+		}
+	}
+
+	const uint Swings = 0x003;     // INVENTORYFUNCTYPE_MELEE
 
 	/// <summary>Where a pointer leads in the data, or -1 if it leads nowhere.</summary>
 	static int Offset( byte[] data, uint pointer, int need )
