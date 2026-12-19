@@ -114,6 +114,15 @@ public sealed partial class PdDirector
 		Witnessed( victim, true );
 	}
 
+	/// <summary>Whether a guard is on the player's side, as the game's sight judges it (sightIsPropFriendly: the same team).</summary>
+	internal bool FriendOfPlayer( PdGuard guard )
+	{
+		var player = _machine?.Actors.Values.FirstOrDefault( a => a.IsPlayer );
+		foreach ( var (number, g) in _guards )
+			if ( g == guard ) return _machine.Actors.TryGetValue( number, out var actor ) && Friends( player, actor );
+		return false;
+	}
+
 	bool Friends( PdActor a, PdActor b ) => a is not null && b is not null && (a.Team & b.Team) != 0;
 
 	/// <summary>chrSawInjury: kind 0 forgets it once asked, 1 counts only friends, anything else forgets it too.</summary>

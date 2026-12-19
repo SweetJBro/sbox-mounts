@@ -143,10 +143,27 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 
 			var model = builder.Create();
 			_world = model;
-			world.AddComponent<ModelRenderer>().Model = model;
 			var collider = world.AddComponent<ModelCollider>();
 			collider.Model = model;
 			collider.Static = true;
+
+			// Drawn a room at a time, so that each room's lights can go up and down on their own as
+			// the level's scripts turn them (roomSetLightOp); the whole level is still one solid.
+			int drawn = 0;
+			foreach ( var room in level.RoomParts.Keys.OrderBy( n => n ) )
+			{
+				string roomName = $"{Host.Ident}/maps/{stage.Name}/room{room}.vmdl";
+				var roomMeshes = ModelBuilding.Meshes( Host, roomName, level.RoomModel( room ), ModelBuilding.Inches, true, level: true );
+				if ( roomMeshes.Count == 0 ) continue;
+				var roomBuilder = Model.Builder.WithName( roomName );
+				roomBuilder.AddBone( ModelBuilding.JointName( 0 ), Vector3.Zero, Rotation.Identity, null );
+				foreach ( var mesh in roomMeshes ) roomBuilder.AddMesh( mesh );
+				var roomObject = new GameObject( world, true, $"room {room}" ) { IsStatic = true };
+				roomObject.AddComponent<ModelRenderer>().Model = roomBuilder.Create();
+				roomObject.AddComponent<PdRoom>().Number = room;
+				drawn++;
+			}
+			if ( drawn == 0 ) world.AddComponent<ModelRenderer>().Model = model;     // nothing apart: drawn whole, as before
 		}
 
 		var ambient = new GameObject( true, "ambient" ) { Parent = world };

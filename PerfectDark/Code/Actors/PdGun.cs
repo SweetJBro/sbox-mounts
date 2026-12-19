@@ -96,15 +96,18 @@ public sealed class PdGun : BaseCombatWeapon
 
 	/// <summary>
 	/// The mount's own aimer for these guns: a small box, open at its corners, and faint guide lines
-	/// out from it. It closes in and turns red over someone living, as the game's own sight does.
+	/// out from it. It behaves as the game's sight does (sightDrawDefault): over a living character
+	/// it closes in, red for an enemy and blue for a friend (the same team).
 	/// </summary>
 	public override void DrawCrosshair( Painter painter, Vector2 center )
 	{
 		using var scope = painter.Scope();
 		float unit = Screen.Height / 360f;
-		bool onSomeone = OnSomeone();
+		var someone = OnSomeone();
+		bool onSomeone = someone is not null;
 		float half = (onSomeone ? 5 : 7) * unit, open = (onSomeone ? 2.5f : 3.5f) * unit;
-		var colour = onSomeone ? new Color( 1f, 0.25f, 0.2f, 0.85f ) : new Color( 0.55f, 1f, 0.6f, 0.8f );
+		bool friend = onSomeone && PdDirector.Of( Scene )?.FriendOfPlayer( someone ) == true;
+		var colour = !onSomeone ? new Color( 0.55f, 1f, 0.6f, 0.8f ) : friend ? new Color( 0.3f, 0.5f, 1f, 0.85f ) : new Color( 1f, 0.25f, 0.2f, 0.85f );
 
 		painter.BlendMode = BlendMode.Normal;
 		painter.Stroke = Stroke.Solid( colour.WithAlpha( 0.18f ), 1 );
@@ -123,11 +126,11 @@ public sealed class PdGun : BaseCombatWeapon
 		}
 	}
 
-	bool OnSomeone()
+	PdGuard OnSomeone()
 	{
 		var aim = AimRay;
 		var hit = Scene.Trace.Ray( aim, 20000 ).IgnoreGameObjectHierarchy( Owner?.GameObject ?? GameObject ).WithoutTags( "trigger" ).Run();
-		return hit.Hit && hit.GameObject.IsValid() && hit.GameObject.Components.GetInAncestorsOrSelf<PdGuard>() is { IsDead: false, Person: true };
+		return hit.Hit && hit.GameObject.IsValid() && hit.GameObject.Components.GetInAncestorsOrSelf<PdGuard>() is { IsDead: false, Person: true } guard ? guard : null;
 	}
 
 	/// <summary>The gun as it lies in the world to be picked up. Not drawn while someone holds it.</summary>

@@ -4,11 +4,30 @@ namespace PerfectDark;
 
 /// <summary>
 /// Room lights as the level's scripts set them, and the guards who notice when theirs go down.
-/// What is drawn does not change yet: the level is one model, without its rooms apart.
+/// Each room is drawn on its own (PdRoom), and as its lights change it is drawn brighter or darker.
 /// </summary>
 sealed partial class PdDirector
 {
 	readonly System.Collections.Generic.Dictionary<int, PdRoomLight> _lights = new();
+	System.Collections.Generic.Dictionary<int, PdRoom> _drawnRooms;
+
+	/// <summary>
+	/// How bright a room is drawn against how it was built. The game's drawn brightness also takes
+	/// in light from neighbouring rooms, which the mount does not read, so this goes by the room's
+	/// own light level alone: dark with its lights off, otherwise as far up as its scripts set it.
+	/// </summary>
+	static float Brightness( PdRoomLight light ) => light.Off ? 0.08f : light.Fraction;
+
+	void DrawLights()
+	{
+		if ( _drawnRooms is null )
+		{
+			_drawnRooms = new();
+			foreach ( var room in Scene.GetAllComponents<PdRoom>() ) _drawnRooms[room.Number] = room;
+		}
+		foreach ( var (number, light) in _lights )
+			if ( _drawnRooms.TryGetValue( number, out var room ) && room.IsValid() ) room.SetBrightness( Brightness( light ) );
+	}
 
 	const int CrashSite = 0x1c;     // STAGE_CRASHSITE, where the game never sends anyone to a dark-room script
 
@@ -29,6 +48,7 @@ sealed partial class PdDirector
 	{
 		if ( _lights.Count == 0 ) return;
 		foreach ( var light in _lights.Values ) light.Tick();
+		DrawLights();
 		if ( _rooms is null || _stage == CrashSite ) return;
 
 		foreach ( var (number, guard) in _guards )

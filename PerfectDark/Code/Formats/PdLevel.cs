@@ -4,8 +4,35 @@ using System.IO;
 
 namespace PerfectDark.Formats;
 
+/// <summary>What one room added to one of the level's meshes: its vertices and its indices, from and up to.</summary>
+public readonly record struct PdRoomPart( int Mesh, int FirstVertex, int EndVertex, int FirstIndex, int EndIndex );
+
 public sealed class PdLevel
 {
+	/// <summary>Each room's share of <see cref="Geometry"/>, by room number, so that each can be drawn on its own.</summary>
+	public Dictionary<int, List<PdRoomPart>> RoomParts = new();
+
+	/// <summary>One room's surfaces as a model of their own, sharing the level's joints.</summary>
+	public PdModel RoomModel( int room )
+	{
+		var model = new PdModel { Joints = Geometry.Joints };
+		if ( !RoomParts.TryGetValue( room, out var parts ) ) return model;
+		foreach ( var part in parts )
+		{
+			var from = Geometry.Meshes[part.Mesh];
+			var mesh = new PdMesh
+			{
+				Texture = from.Texture, Embedded = from.Embedded, Translucent = from.Translucent, Surface = from.Surface,
+				EnvAlpha = from.EnvAlpha, TwoSided = from.TwoSided, Point = from.Point, Toggles = from.Toggles,
+				ModeS = from.ModeS, ModeT = from.ModeT,
+			};
+			mesh.Vertices.AddRange( from.Vertices.GetRange( part.FirstVertex, part.EndVertex - part.FirstVertex ) );
+			for ( int i = part.FirstIndex; i < part.EndIndex; i++ ) mesh.Indices.Add( from.Indices[i] - part.FirstVertex );
+			model.Meshes.Add( mesh );
+		}
+		return model;
+	}
+
 	/// <summary>Every room's triangles, in level coordinates, grouped by texture.</summary>
 	public PdModel Geometry = new();
 
@@ -109,7 +136,8 @@ public static class PdLevelReader
 
 				var meshes = level.Geometry.Meshes;
 				var had = new int[meshes.Count];
-				for ( int m = 0; m < had.Length; m++ ) had[m] = meshes[m].Vertices.Count;
+				var hadIndices = new int[meshes.Count];
+				for ( int m = 0; m < had.Length; m++ ) (had[m], hadIndices[m]) = (meshes[m].Vertices.Count, meshes[m].Indices.Count);
 
 				ReadRoom( reader, address );
 
@@ -127,6 +155,14 @@ public static class PdLevelReader
 					}
 				}
 				if ( box is not null ) level.RoomBoxes[n] = box;
+
+				var parts = new List<PdRoomPart>();
+				for ( int m = 0; m < meshes.Count; m++ )
+				{
+					int v0 = m < had.Length ? had[m] : 0, i0 = m < hadIndices.Length ? hadIndices[m] : 0;
+					if ( meshes[m].Indices.Count > i0 ) parts.Add( new PdRoomPart( m, v0, meshes[m].Vertices.Count, i0, meshes[m].Indices.Count ) );
+				}
+				level.RoomParts[n] = parts;
 			}
 			catch ( Exception e ) when ( e is InvalidDataException or EndOfStreamException or IndexOutOfRangeException or ArgumentOutOfRangeException or ArgumentException )
 			{
