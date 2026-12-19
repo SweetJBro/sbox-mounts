@@ -60,7 +60,7 @@ public sealed class PdActor
 
 	/// <summary>How often it has been shot, and whether that has happened since a script last asked.</summary>
 	public int TimesShot;
-	public bool JustInjured, ShotPending;
+	public bool JustInjured, ShotPending, DarkPending;
 
 	/// <summary>The patrol route it has been given, by id. -1 for none.</summary>
 	public int Route = -1;
@@ -217,6 +217,11 @@ public sealed class PdMachine
 	}
 
 	/// <summary>The world says this runner has been shot: it goes to the script set for that, if any.</summary>
+	/// <summary>Its room's lights have gone down (the darkroomthing chraction sets).</summary>
+	public void Darkened( PdActor actor ) => actor.DarkPending = true;
+
+	const uint InDarkRoom = 0x00000400, SearchSameRoom = 0x10000000;     // CHRFLAG1_INDARKROOM, CHRFLAG1_SEARCHSAMEROOM
+
 	public void Shot( PdActor actor )
 	{
 		actor.TimesShot++;
@@ -267,6 +272,17 @@ public sealed class PdMachine
 			{
 				actor.ShotPending = false;
 				if ( actor.ShotScript >= 0 ) Assign( actor, actor.ShotScript );
+			}
+			// Or its room went dark: once, to its dark-room script, searching its own room and no longer alert.
+			else if ( actor.DarkPending && (actor.Flags1 & InDarkRoom) == 0 && actor.Script != actor.DarkScript )
+			{
+				actor.DarkPending = false;
+				if ( actor.DarkScript >= 0 )
+				{
+					actor.Flags1 |= InDarkRoom | SearchSameRoom;
+					actor.Alertness = 0;
+					Assign( actor, actor.DarkScript );
+				}
 			}
 
 			if ( !actor.Ended && actor.Script >= 0 ) Run( actor );

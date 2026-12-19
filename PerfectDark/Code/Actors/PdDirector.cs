@@ -178,7 +178,7 @@ public sealed partial class PdDirector : Component, IPdWorld
 
 		try
 		{
-			for ( int i = 0; i < ticks; i++ ) { Listen(); _machine.Tick(); }
+			for ( int i = 0; i < ticks; i++ ) { Listen(); TickLights(); _machine.Tick(); }
 			FollowMusic( ticks / 60f );
 		}
 		catch ( System.Exception e )
@@ -756,7 +756,15 @@ public sealed partial class PdDirector : Component, IPdWorld
 		switch ( c.Number )
 		{
 			// The lighting, weather and look of the place
-			case 0x01D6: case 0x0102: case 0x01D0: case 0x01D4: case 0x00F2: case 0x018B: case 0x01B2: case 0x01B6: case 0x0157:
+			// set_lights_state: a room, or 10000 plus a pad whose room is meant (aiSetLights, chrGetPadRoom).
+			case 0x0102:
+			{
+				int room = a[0];
+				if ( room >= 10000 ) room = Pad( self, room - 10000, out var at ) && _rooms is not null ? RoomOf( at ) : -1;
+				if ( room >= 0 ) Lights( room ).Start( a[1], a[2], a[3], a[4] );
+				return PdOutcome.Done;
+			}
+			case 0x01D6: case 0x01D0: case 0x01D4: case 0x00F2: case 0x018B: case 0x01B2: case 0x01B6: case 0x0157:
 			case 0x00DA: case 0x01D3: case 0x01CD: case 0x016D: case 0x01D1: case 0x01D2: case 0x0112: case 0x018C:
 			// Cutscenes: the camera, fades, who is in control
 			case 0x0111: case 0x01CB: case 0x00DD: case 0x00DE: case 0x00E0: case 0x00E1: case 0x01CA: case 0x01CF: case 0x01D5:
