@@ -53,6 +53,14 @@ public sealed class PdGun : BaseCombatWeapon
 	/// <summary>The gun as it lies in the world to be picked up. Not drawn while someone holds it.</summary>
 	[Property] public ModelRenderer PickupRenderer { get; set; }
 
+	/// <summary>A guard's shot lights the flash on the gun in its hand.</summary>
+	protected override void OnShootEffects( ShotEffect shot )
+	{
+		base.OnShootEffects( shot );
+		if ( Holder is PlayerController ) return;
+		GameObject.Parent?.Components.Get<PdGunfireFlash>( FindMode.EverythingInSelfAndDescendants )?.Flash();
+	}
+
 	protected override void OnUpdate()
 	{
 		base.OnUpdate();

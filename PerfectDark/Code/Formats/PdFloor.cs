@@ -35,7 +35,7 @@ public sealed class PdFloor
 
 	readonly List<Tile> _tiles = new();
 	readonly Dictionary<(int, int), List<Tile>> _cells = new();
-	readonly List<(float X0, float X1, float Z0, float Z1, float Top)> _tops = new();
+	readonly List<(float X0, float X1, float Z0, float Z1, float Top, float Bottom)> _tops = new();
 
 	/// <summary>The floor tiles of a level's tiles file, from every room.</summary>
 	public static PdFloor FromTiles( byte[] file )
@@ -57,7 +57,7 @@ public sealed class PdFloor
 		while ( at >= 0 && at + 4 <= end )
 		{
 			int type = file[at], count = file[at + 1], flags = Be.U16( file, at + 2 );
-			int size = type switch { IntTile => 0x0e + count * 6, FloatTile => 0x10 + count * 12, Block => 0x2c, Cylinder => 0x18, _ => -1 };
+			int size = type switch { IntTile => 0x0e + count * 6, FloatTile => 0x10 + count * 12, Block => 0x4c, Cylinder => 0x18, _ => -1 };
 			if ( size < 0 || at + size > end ) break;
 
 			if ( (flags & FloorFlags) != 0 && count >= 3 && type is IntTile or FloatTile )
@@ -99,28 +99,35 @@ public sealed class PdFloor
 	}
 
 	/// <summary>The top of an object already placed, over its extent seen from above.</summary>
-	public void AddTop( float x0, float x1, float z0, float z1, float top ) => _tops.Add( (x0, x1, z0, z1, top) );
+	public void AddTop( float x0, float x1, float z0, float z1, float top, float bottom = float.MinValue ) => _tops.Add( (x0, x1, z0, z1, top, bottom) );
 
 	/// <summary>An object as placed (its axes and position, as PdPlacement gives them) with its model's box.</summary>
 	public void AddPlaced( float[] m, float[] box )
 	{
 		if ( m is null || box is null ) return;
-		float x0 = float.MaxValue, x1 = float.MinValue, z0 = float.MaxValue, z1 = float.MinValue, top = float.MinValue;
+		float x0 = float.MaxValue, x1 = float.MinValue, z0 = float.MaxValue, z1 = float.MinValue, top = float.MinValue, bottom = float.MaxValue;
 		for ( int c = 0; c < 8; c++ )
 		{
 			float u = box[c & 1], v = box[2 + ((c >> 1) & 1)], w = box[4 + ((c >> 2) & 1)];
 			float x = m[0] * u + m[3] * v + m[6] * w + m[9], y = m[1] * u + m[4] * v + m[7] * w + m[10], z = m[2] * u + m[5] * v + m[8] * w + m[11];
 			(x0, x1, z0, z1, top) = (MathF.Min( x0, x ), MathF.Max( x1, x ), MathF.Min( z0, z ), MathF.Max( z1, z ), MathF.Max( top, y ));
+			bottom = MathF.Min( bottom, y );
 		}
-		AddTop( x0, x1, z0, z1, top );
+		AddTop( x0, x1, z0, z1, top, bottom );
 	}
 
-	/// <summary>The highest floor at or below the point, straight down, in the room given if any; null if there is none.</summary>
-	public Ground? Below( float x, float y, float z, int room = -1 )
+	/// <summary>
+	/// The highest floor at or below the point, straight down, in the room given if any; null if
+	/// there is none. Given the height of an object being dropped there, an object already standing
+	/// on that floor is its floor if it reaches above the floor and starts below the new object's
+	/// top, as func0f06a730 decides; without one, only objects whose tops are at or below the point count.
+	/// </summary>
+	public Ground? Below( float x, float y, float z, int room = -1, float? height = null )
 	{
 		float? top = null;
-		foreach ( var t in _tops )
-			if ( x >= t.X0 && x <= t.X1 && z >= t.Z0 && z <= t.Z1 && t.Top <= y && (top is null || t.Top > top) ) top = t.Top;
+		if ( height is null )
+			foreach ( var t in _tops )
+				if ( x >= t.X0 && x <= t.X1 && z >= t.Z0 && z <= t.Z1 && t.Top <= y && (top is null || t.Top > top) ) top = t.Top;
 
 		Tile best = null;
 		float bestY = 0;
@@ -132,6 +139,10 @@ public sealed class PdFloor
 				if ( !Inside( tile, x, z ) || HeightAt( tile, x, z ) is not float h || h > y ) continue;
 				if ( best is null || h > bestY ) (best, bestY) = (tile, h);
 			}
+
+		if ( height is float reach && best is not null )
+			foreach ( var t in _tops )
+				if ( x >= t.X0 && x <= t.X1 && z >= t.Z0 && z <= t.Z1 && t.Top > bestY && t.Bottom < bestY + reach && (top is null || t.Top > top) ) top = t.Top;
 
 		// On an object the floor colour is still the floor's beneath it (the game reads it first).
 		int colour = best?.Colour ?? 0x0fff;

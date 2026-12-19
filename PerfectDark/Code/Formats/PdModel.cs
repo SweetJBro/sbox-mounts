@@ -83,6 +83,9 @@ public sealed class PdMesh
 	public int EnvAlpha = 255;
 	public bool TwoSided;
 
+	/// <summary>Sampled blocky (G_TF_POINT) rather than smoothed, as the display list asked.</summary>
+	public bool Point;
+
 	/// <summary>
 	/// The numbers of the switchable parts this mesh is inside, outermost first. The game shows or
 	/// hides these by number: a gun's spare magazine, its silencer, a hand, a muzzle flash. -2 is
@@ -125,10 +128,35 @@ public sealed class PdHitBox
 	public float[] Box;
 }
 
+/// <summary>
+/// A third-person muzzle flash: a point on a joint, a size, and the address of its texture
+/// config. The game draws it as a quad facing the eye, 75% to 125% of this size, on frames the
+/// holder fires (struct modelrodata_chrgunfire, modelRenderNodeChrGunfire in model.c).
+/// </summary>
+public sealed class PdGunfire
+{
+	public int Joint;
+	public float X, Y, Z, Width, Height, Depth;
+	public uint Texture;
+
+	/// <summary>The game texture its config names (the config's first word), or -1 if it has none.</summary>
+	public int TextureNumber = -1;
+
+	/// <summary>The middle of the flash in the model's space: half its length back along x from its point, on its joint.</summary>
+	public (float X, float Y, float Z) Centre( PdModel model )
+	{
+		var j = Joint >= 0 && Joint < model.Joints.Count ? model.Joints[Joint] : null;
+		return (X - Width / 2 + (j?.WorldX ?? 0), Y + (j?.WorldY ?? 0), Z + (j?.WorldZ ?? 0));
+	}
+}
+
 public sealed class PdModel
 {
 	/// <summary>Every box node: what part of the body it is and which joint carries it.</summary>
 	public List<PdHitBox> HitBoxes = new();
+
+	/// <summary>Where a gun's flash shows when someone else fires it (type 0x0c nodes).</summary>
+	public List<PdGunfire> Gunfires = new();
 
 	public float Scale;
 
@@ -191,6 +219,7 @@ public static class PdModelReader
 		public PdSurface Surface;
 		public int EnvAlpha = 255;
 		public bool Culls = true;
+		public bool Point;
 
 		public int Offset( uint address, int need )
 		{
@@ -204,12 +233,12 @@ public static class PdModelReader
 		/// <summary>Whether the console is lighting what is drawn. It stays as one part leaves it for the next.</summary>
 		public bool Lit, Shiny;
 
-		public PdMesh Mesh( int texture, int embedded, bool translucent, int modeS, int modeT, int[] toggles, PdSurface surface = PdSurface.Solid, int envAlpha = 255, bool twoSided = false )
+		public PdMesh Mesh( int texture, int embedded, bool translucent, int modeS, int modeT, int[] toggles, PdSurface surface = PdSurface.Solid, int envAlpha = 255, bool twoSided = false, bool point = false )
 		{
-			var key = (texture, embedded, translucent, modeS, modeT, $"{string.Join( ',', toggles )}|{surface}|{envAlpha}|{twoSided}");
+			var key = (texture, embedded, translucent, modeS, modeT, $"{string.Join( ',', toggles )}|{surface}|{envAlpha}|{twoSided}|{point}");
 			if ( !_meshes.TryGetValue( key, out var mesh ) )
 			{
-				mesh = new PdMesh { Texture = texture, Embedded = embedded, Translucent = translucent, ModeS = modeS, ModeT = modeT, Toggles = toggles, Surface = surface, EnvAlpha = envAlpha, TwoSided = twoSided };
+				mesh = new PdMesh { Texture = texture, Embedded = embedded, Translucent = translucent, ModeS = modeS, ModeT = modeT, Toggles = toggles, Surface = surface, EnvAlpha = envAlpha, TwoSided = twoSided, Point = point };
 				_meshes[key] = mesh;
 				Model.Meshes.Add( mesh );
 			}
@@ -286,6 +315,19 @@ public static class PdModelReader
 
 				// Each box also says which part of the body it is, for telling where a shot struck.
 				r.Model.HitBoxes.Add( new PdHitBox { Joint = parentJoint, HitPart = Be.S32( r.D, p ), Box = box } );
+			}
+
+			if ( type == NodeChrGunfire )
+			{
+				int p = r.Offset( rodata, 0x1C );
+				r.Model.Gunfires.Add( new PdGunfire
+				{
+					Joint = parentJoint,
+					X = Be.F32( r.D, p ), Y = Be.F32( r.D, p + 4 ), Z = Be.F32( r.D, p + 8 ),
+					Width = Be.F32( r.D, p + 12 ), Height = Be.F32( r.D, p + 16 ), Depth = Be.F32( r.D, p + 20 ),
+					Texture = Be.U32( r.D, p + 24 ),
+					TextureNumber = TextureNumberAt( r, Be.U32( r.D, p + 24 ) ),
+				} );
 			}
 
 			if ( type == NodeChrInfo )
@@ -425,7 +467,7 @@ public static class PdModelReader
 
 		// A model's render state is set by the game for each node it draws (modelRender), not
 		// carried from the node before: each node starts solid, culled, with an opaque env colour.
-		(r.Surface, r.EnvAlpha, r.Culls) = (PdSurface.Solid, 255, true);
+		(r.Surface, r.EnvAlpha, r.Culls, r.Point) = (PdSurface.Solid, 255, true, false);
 
 		int vertexBase = r.Offset( vertices, vertexCount * 12 );
 		int colourBase = colours != 0 ? r.Offset( colours, 0 ) : (vertexBase + vertexCount * 12 + 7) & ~7;
@@ -515,6 +557,14 @@ public static class PdModelReader
 					{
 						var surface = SurfaceOf( w1 );
 						if ( surface != r.Surface ) { r.Surface = surface; mesh = null; }
+					}
+					break;
+
+				case 0xBA: // the high half of the other modes: shift 12 is the texture filter
+					if ( (w0 >> 8 & 0xFF) == 12 )
+					{
+						bool point = (w1 & 0x3000) == 0;
+						if ( point != r.Point ) { r.Point = point; mesh = null; }
 					}
 					break;
 
@@ -670,6 +720,14 @@ public static class PdModelReader
 	}
 
 	/// <summary>The model's texture table says how big each of its own textures is and how it is stored.</summary>
+	/// <summary>The texture number at the start of a texture config in this file, or -1.</summary>
+	static int TextureNumberAt( Reader r, uint config )
+	{
+		if ( config >> 24 != 5 || (config & 0xFFFFFF) + 4 > r.D.Length ) return -1;
+		uint number = Be.U32( r.D, (int)(config & 0xFFFFFF) );
+		return number < 0x10000 ? (int)number : -1;
+	}
+
 	static int EmbeddedTexture( Reader r, uint address )
 	{
 		if ( r.EmbeddedByAddress.TryGetValue( address, out int known ) ) return known;
@@ -718,7 +776,7 @@ public static class PdModelReader
 
 		if ( s.Texture < 0 && s.Embedded < 0 ) r.Model.Stats.UntexturedTriangles++;
 
-		mesh ??= r.Mesh( s.Texture, s.Embedded, translucent, s.ModeS, s.ModeT, s.Optional, r.Surface, r.EnvAlpha, !r.Culls );
+		mesh ??= r.Mesh( s.Texture, s.Embedded, translucent, s.ModeS, s.ModeT, s.Optional, r.Surface, r.EnvAlpha, !r.Culls, r.Point );
 		int first = mesh.Vertices.Count;
 		mesh.Vertices.Add( s.Slots[a] );
 		mesh.Vertices.Add( s.Slots[b] );

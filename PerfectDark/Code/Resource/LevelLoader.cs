@@ -93,7 +93,15 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 	/// </summary>
 	Model _world;
 
-	protected override void OnSceneUnloaded() => _world = null;
+	/// <summary>The cloud and water planes' models, held for the same reason.</summary>
+	readonly List<Model> _planes = new();
+
+	protected override void OnSceneUnloaded()
+	{
+		_world = null;
+		_planes.Clear();
+		PdShaded.Floor = null;
+	}
 
 	protected override void BuildScene()
 	{
@@ -230,19 +238,25 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 		float radius = half + System.MathF.Max( environment.Far, 10000 );
 		var sky = new Color32( (byte)environment.SkyR, (byte)environment.SkyG, (byte)environment.SkyB ).ToColor();
 
+		// The game draws the clouds before the level, with no depth, so nothing is ever behind them.
+		// Here they are real geometry, so where the level reaches above them they go just over its top.
+		float top = box.Maxs.z * s;
+		float cloudsAt = System.MathF.Max( environment.CloudsHeight, top + 100 );
+		if ( cloudsAt > environment.CloudsHeight + 1 ) Log.Info( $"{stage.Name}: clouds raised from {environment.CloudsHeight:0} to {cloudsAt:0}, over the level's top" );
+
 		if ( environment.Clouds )
-			AddPlane( world, "clouds", environment.CloudsType, centreX, centreZ, radius, environment.CloudsHeight, true,
+			AddPlane( world, "clouds", environment.CloudsType, centreX, centreZ, radius, cloudsAt, true, 0.1f,
 				fade => environment.CloudColour( fade ), new Vector4( sky.r, sky.g, sky.b, 1 ) );
 		if ( environment.Water )
-			AddPlane( world, "water", environment.WaterType, centreX, centreZ, radius, environment.WaterHeight, false,
+			AddPlane( world, "water", environment.WaterType, centreX, centreZ, radius, environment.WaterHeight, false, 1,
 				fade => environment.WaterColour( fade ), Vector4.Zero );
 	}
 
-	void AddPlane( GameObject world, string name, int type, float centreX, float centreZ, float radius, float height, bool overhead,
+	void AddPlane( GameObject world, string name, int type, float centreX, float centreZ, float radius, float height, bool overhead, float coordinateScale,
 		System.Func<float, (float R, float G, float B)> colour, Vector4 skyMix )
 	{
 		var (number, size) = SkyTextures[System.Math.Clamp( type, 0, SkyTextures.Length - 1 )];
-		var plane = PdSkyPlane.Grid( centreX, centreZ, radius, height, 16, size );
+		var plane = PdSkyPlane.Grid( centreX, centreZ, radius, height, 16, size, coordinateScale );
 		var facing = overhead ? Vector3.Down : Vector3.Up;
 
 		var vertices = new PdModelVertex[plane.Points.Length];
@@ -271,10 +285,11 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 		mesh.Bounds = BBox.FromPoints( corners );
 
 		var model = Model.Builder.WithName( $"{Host.Ident}/maps/{stage.Name}/{name}.vmdl" ).AddMesh( mesh ).Create();
+		_planes.Add( model );
 		var go = new GameObject( true, name ) { Parent = world };
 		var renderer = go.AddComponent<ModelRenderer>();
 		renderer.Model = model;
-		renderer.Attributes.Set( "PdSkyMix", skyMix );
+		go.AddComponent<PdLook>().SkyMix = skyMix;
 		go.AddComponent<PdSkyScroll>().TextureSize = size;
 	}
 
@@ -356,6 +371,17 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 				var held = new GameObject( go, true, "Gun" ).AddComponent<ModelRenderer>();
 				held.Model = gunModel;
 				guard.Body.Gun = held;
+
+				// Its flash when the guard fires it, at the points the gun's own model gives.
+				try
+				{
+					var gunData = PdModelReader.Read( Host.Rom.ReadFile( table[row].File ), Host.Materials.Size );
+					PdGunfireFlash.Add( held.GameObject, gunData, PdModelTable.ScaleOfFile( table, table[row].File, table[row].Scale ) * ModelBuilding.Inches );
+				}
+				catch ( System.Exception e ) when ( e is System.IO.InvalidDataException or System.IndexOutOfRangeException or System.ArgumentException )
+				{
+					// A gun whose file will not read simply has no flash.
+				}
 				armed++;
 			}
 
@@ -442,7 +468,7 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 			// doors keep to their frames.
 			var bounds = Host.ModelBounds( file );
 			PdFloor.Ground? landed = null;
-			var m = PdPlacement.PlaceObject( pad, placed, bounds, table[placed.Model].Scale, placed.Type == PdPlacedObject.Door || floor is null ? null : ( x, y, z ) => landed = floor.Below( x, y, z, pad.Room ) );
+			var m = PdPlacement.PlaceObject( pad, placed, bounds, table[placed.Model].Scale, placed.Type == PdPlacedObject.Door || floor is null ? null : ( x, y, z, h ) => landed = floor.Below( x, y, z, pad.Room, h ) );
 
 			// What it is shaded by: the floor it stands on, or for anything not dropped the floor below it.
 			var under = landed ?? floor?.Below( m[9], m[10], m[11], pad.Room );
@@ -468,7 +494,7 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 
 			var shown = go.AddComponent<ModelRenderer>();
 			shown.Model = model;
-			shown.Attributes.Set( "PdShade", new Vector4( shade.R, shade.G, shade.B, shade.A ) / 255f );
+			go.AddComponent<PdLook>().Shade = new Vector4( shade.R, shade.G, shade.B, shade.A ) / 255f;
 			var collider = go.AddComponent<ModelCollider>();
 			collider.Model = model;
 			collider.Static = true;

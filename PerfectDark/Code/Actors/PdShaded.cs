@@ -23,6 +23,7 @@ public sealed class PdShaded : Component
 	(int R, int G, int B, int A) _shade;
 	float _since;
 	bool _started;
+	List<Renderer> _renderers;
 
 	protected override void OnUpdate()
 	{
@@ -34,7 +35,7 @@ public sealed class PdShaded : Component
 		// World to the game's axes: ModelBuilding.Point puts game (x, y, z) at (z, x, y).
 		float s = 1f / ModelBuilding.Inches;
 		var under = Floor.Below( at.y * s, at.z * s + 1, at.x * s );
-		var next = PdShade.Of( under?.Colour ?? 0x0fff, 0, LevelLoader.FullBrightness );
+		var next = PdShade.Of( under?.Colour ?? 0x0fff, 0, LevelLoader.FullBrightness, character: true );
 
 		if ( !_started ) _shade = next;
 		else for ( ; _since >= GameFrame; _since -= GameFrame ) _shade = PdShade.Tween( _shade, next );
@@ -42,7 +43,10 @@ public sealed class PdShaded : Component
 		_started = true;
 
 		var value = new Vector4( _shade.R, _shade.G, _shade.B, _shade.A ) / 255f;
-		foreach ( var r in GameObject.Components.GetAll<Renderer>( FindMode.EverythingInSelfAndDescendants ) )
-			r.Attributes.Set( "PdShade", value );
+		// The renderers are found once; a gun's flash is left as it is, as the game draws it unshaded.
+		_renderers ??= GameObject.Components.GetAll<Renderer>( FindMode.EverythingInSelfAndDescendants )
+			.Where( r => r.Components.Get<PdGunfireQuad>( FindMode.EverythingInSelf ) is null ).ToList();
+		foreach ( var r in _renderers )
+			if ( r.IsValid() ) r.Attributes.Set( "PdShade", value );
 	}
 }

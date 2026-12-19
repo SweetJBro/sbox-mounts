@@ -25,7 +25,9 @@ public static class PdShade
 	/// <param name="floorColour">The floor tile's colour, four bits a channel (0x0rgb).</param>
 	/// <param name="objectFlags">The object's flags, for the two ignore flags.</param>
 	/// <param name="roomBrightness">The room's settled brightness, 0 to 255.</param>
-	public static (int R, int G, int B, int A) Of( int floorColour, uint objectFlags, int roomBrightness )
+	/// <param name="character">For characters and the held gun, which keep the tint at half
+	/// (propCalculateShadeColour alone); placed objects halve it once more (propCalculateShadeInfo).</param>
+	public static (int R, int G, int B, int A) Of( int floorColour, uint objectFlags, int roomBrightness, bool character = false )
 	{
 		var c = new int[4];
 		if ( (objectFlags & IgnoreFloor) != 0 ) c[0] = c[1] = c[2] = c[3] = 0xff;
@@ -63,8 +65,8 @@ public static class PdShade
 			c[min] = 0; c[med] = mid; c[max] = range;
 		}
 
-		// Halved once there and once more by the caller.
-		for ( int i = 0; i < 3; i++ ) c[i] = (c[i] >> 1) >> 1;
+		// Halved once there, and for objects once more by the caller.
+		for ( int i = 0; i < 3; i++ ) c[i] = character ? c[i] >> 1 : (c[i] >> 1) >> 1;
 		return (c[0], c[1], c[2], c[3]);
 	}
 }

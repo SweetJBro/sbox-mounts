@@ -9,7 +9,7 @@ namespace PerfectDark;
 /// </summary>
 public sealed class PdSkyScroll : Component
 {
-	public int TextureSize { get; set; } = 64;
+	[Property] public int TextureSize { get; set; } = 64;
 
 	float _offset;
 

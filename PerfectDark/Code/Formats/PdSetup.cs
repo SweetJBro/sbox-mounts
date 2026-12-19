@@ -588,7 +588,7 @@ public static class PdPlacement
 	/// Reference for the rules: setupCreateObject in src/game/setup.c and the two placement
 	/// functions it calls in src/game/propobj.c, fgsfdsfgs/perfect_dark.
 	/// </summary>
-	public static float[] Place( PdPad pad, PdPlacedObject obj, float[] modelBox, float modelScale, Func<float, float, float, PdFloor.Ground?> floorBelow = null )
+	public static float[] Place( PdPad pad, PdPlacedObject obj, float[] modelBox, float modelScale, Func<float, float, float, float, PdFloor.Ground?> floorBelow = null )
 	{
 		// The game's frame (setupCreateObject, which hands mtx00016d58 the look direction negated,
 		// and that negates it again): Z along look, Y along up, X along up x look.
@@ -697,7 +697,9 @@ public static class PdPlacement
 		// units above it; weapons lie right on it, as does anything landing on another object
 		// (func0f06a730 and func0f06a620, propobj.c).
 		bool stands = (obj.Flags & (PdPlacedObject.UpsideDown | PdPlacedObject.InAir)) == 0;
-		if ( stands && modelBox is not null && floorBelow?.Invoke( m[9], m[10], m[11] ) is { } floor )
+		// It is as tall as its box along whichever of its axes points up.
+		float height = modelBox is null ? 0 : MathF.Abs( m[axis * 3 + 1] ) * (modelBox[axis * 2 + 1] - modelBox[axis * 2]);
+		if ( stands && modelBox is not null && floorBelow?.Invoke( m[9], m[10], m[11], height ) is { } floor )
 			m[10] = floor.Y - m[axis * 3 + 1] * offset + (floor.OnObject || obj.Type == WeaponType ? 0 : FloorGap);
 		return m;
 	}
@@ -706,7 +708,7 @@ public static class PdPlacement
 	const float FloorGap = 4;
 
 	/// <summary>Where any placed object ends up: doors by their own rule, everything else by the usual one.</summary>
-	public static float[] PlaceObject( PdPad pad, PdPlacedObject obj, float[] modelBox, float modelScale, Func<float, float, float, PdFloor.Ground?> floorBelow = null )
+	public static float[] PlaceObject( PdPad pad, PdPlacedObject obj, float[] modelBox, float modelScale, Func<float, float, float, float, PdFloor.Ground?> floorBelow = null )
 		=> (obj.Type == PdPlacedObject.Door ? PlaceDoor( pad, modelBox ) : null) ?? Place( pad, obj, modelBox, modelScale, floorBelow );
 
 	/// <summary>

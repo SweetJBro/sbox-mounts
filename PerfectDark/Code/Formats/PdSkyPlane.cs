@@ -15,7 +15,8 @@ public static class PdSkyPlane
 
 	public sealed record Plane( Point[] Points, int[] Indices );
 
-	public static Plane Grid( float centreX, float centreZ, float radius, float height, int cells, int textureSize )
+	/// <param name="coordinateScale">What the plane's x and z are multiplied by for texture coordinates: 0.1 for clouds, 1 for water (sky.c).</param>
+	public static Plane Grid( float centreX, float centreZ, float radius, float height, int cells, int textureSize, float coordinateScale = 1 )
 	{
 		int side = cells + 1;
 		var points = new Point[side * side];
@@ -25,7 +26,7 @@ public static class PdSkyPlane
 				float x = centreX - radius + 2 * radius * col / cells;
 				float z = centreZ - radius + 2 * radius * row / cells;
 				float fade = Math.Clamp( Math.Max( Math.Abs( x - centreX ), Math.Abs( z - centreZ ) ) / radius, 0, 1 );
-				points[row * side + col] = new Point( x, height, z, x / 32 / textureSize, z / 32 / textureSize, fade );
+				points[row * side + col] = new Point( x, height, z, x * coordinateScale / 32 / textureSize, z * coordinateScale / 32 / textureSize, fade );
 			}
 
 		var indices = new int[cells * cells * 6];

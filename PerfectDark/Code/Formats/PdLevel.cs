@@ -17,6 +17,9 @@ public sealed class PdLevel
 	/// <summary>Each room's extent by its number: lowest and highest along x, y and z.</summary>
 	public System.Collections.Generic.Dictionary<int, float[]> RoomBoxes = new();
 
+	/// <summary>Each room's light range by its number (struct bgroom's br_light_min and br_light_max).</summary>
+	public System.Collections.Generic.Dictionary<int, (int Min, int Max)> RoomLights = new();
+
 	/// <summary>
 	/// Which room a point is in, going by the rooms' extents: the smallest one that holds it, with
 	/// a little slack, since boxes of neighbouring rooms overlap. -1 if none does.
@@ -91,6 +94,7 @@ public static class PdLevelReader
 			if ( address == 0 || next == 0 ) break;
 
 			level.RoomCount++;
+			level.RoomLights[n] = (primary[(int)row + 0x10], primary[(int)row + 0x11]);
 			origin.WorldX = Be.F32( primary, (int)row + 4 );
 			origin.WorldY = Be.F32( primary, (int)row + 8 );
 			origin.WorldZ = Be.F32( primary, (int)row + 12 );
