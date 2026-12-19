@@ -19,6 +19,9 @@ public sealed class PdGuard : BaseCombatNpc
 	[Property] public int Team { get; set; }
 	[Property] public int Squadron { get; set; }
 
+	/// <summary>The idle animation its setup gives it, which scripts ask after.</summary>
+	[Property] public int NaturalAnim { get; set; }
+
 	/// <summary>How far it can see, in hundreds of the game's units, as its level gives it.</summary>
 	[Property] public int ViewDistance { get; set; } = 30;
 

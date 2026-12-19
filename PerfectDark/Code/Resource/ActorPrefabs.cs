@@ -129,6 +129,8 @@ internal sealed class GunPrefab( PdWeapon weapon, string title, int worldFile, s
 		gun.AttackSound = sound;
 		gun.HoldType = model is not null && model.Bounds.Size.Length > 22 ? WeaponHolds.Rifle : WeaponHolds.Pistol;
 
+		gun.GameNumber = weapon.Number;
+
 		// The right mouse button: the gun's second function, shooting another way or swinging.
 		gun.Second = weapon.Second;
 		gun.SecondaryAutomatic = weapon.SecondAutomatic;

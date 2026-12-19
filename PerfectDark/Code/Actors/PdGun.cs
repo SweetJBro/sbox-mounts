@@ -59,6 +59,9 @@ public sealed class PdGun : BaseCombatWeapon
 	[Property] public float NoiseFallRest { get; set; } = 6;
 	PdNoise Noise => new( NoiseLeast, NoiseMost, NoiseStep, NoiseFallBase, NoiseFallRest );
 
+	/// <summary>The game's number for the weapon (its place in the game's weapon list), or -1. Scripts ask after it.</summary>
+	[Property] public int GameNumber { get; set; } = -1;
+
 	/// <summary>What the right mouse button does, from the gun's second function: nothing, shoot another way, or swing (PdWeapon's Second).</summary>
 	[Property] public int Second { get; set; }
 	[Property] public float SecondDamage { get; set; } = 10;

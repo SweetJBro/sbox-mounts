@@ -6,8 +6,8 @@ namespace PerfectDark;
 /// <summary>
 /// Shades what moves (guards, their bodies, the held gun) as the game does each frame: by the
 /// colour of the floor tile under it and its room's brightness, stepping half way toward the new
-/// shade every game frame (propCalculateShadeColour and colourTween; chr.c, bondgun.c). Rooms count
-/// as fully lit, as for placed objects.
+/// shade every game frame (propCalculateShadeColour and colourTween; chr.c, bondgun.c). A room counts
+/// as fully lit until the level's scripts change its lights.
 /// </summary>
 public sealed class PdShaded : Component
 {
@@ -35,7 +35,8 @@ public sealed class PdShaded : Component
 		// World to the game's axes: ModelBuilding.Point puts game (x, y, z) at (z, x, y).
 		float s = 1f / ModelBuilding.Inches;
 		var under = Floor.Below( at.y * s, at.z * s + 1, at.x * s );
-		var next = PdShade.Of( under?.Colour ?? 0x0fff, 0, LevelLoader.FullBrightness, character: true );
+		int room = PdDirector.Of( Scene )?.BrightnessAt( at ) ?? LevelLoader.FullBrightness;
+		var next = PdShade.Of( under?.Colour ?? 0x0fff, 0, room, character: true );
 
 		if ( !_started ) _shade = next;
 		else for ( ; _since >= GameFrame; _since -= GameFrame ) _shade = PdShade.Tween( _shade, next );

@@ -75,6 +75,9 @@ public sealed class PdActor
 	/// <summary>A pad, a character and a target it has been told to remember: scripts name them "preset" and "target". -1 for none.</summary>
 	public int PadPreset = -1, PersonPreset = -1, Target = -1;
 
+	/// <summary>The idle animation its setup gives it (packedchr's naturalanim).</summary>
+	public int NaturalAnim;
+
 	/// <summary>Settings scripts give a character that only the world acts on (how far it sees, how well it shoots), by command number.</summary>
 	public Dictionary<int, int> Settings = new();
 
@@ -449,6 +452,9 @@ public sealed class PdMachine
 			case 0x01C1: self.PunchDodgeScript = a[0]; return PdOutcome.Done;
 			case 0x01C2: self.AimedAtScript = a[0]; return PdOutcome.Done;
 			case 0x01C3: self.DarkScript = a[0]; return PdOutcome.Done;
+			// if_chrpresets_target_is_different: it has a target, and it is not its preset character.
+			case 0x0169: return If( self.NaturalAnim == a[0] );
+			case 0x0107: return If( self.Target != -1 && self.PersonPreset != self.Target );
 			case 0x0165:
 			{
 				// if_chr_injured_target: asked, and forgotten (aiIfChrInjured).

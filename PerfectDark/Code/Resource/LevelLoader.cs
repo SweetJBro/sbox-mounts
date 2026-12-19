@@ -427,6 +427,7 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 			guard.Script = person.Script;
 			guard.Team = person.Team;
 			guard.Squadron = person.Squadron;
+			guard.NaturalAnim = person.NaturalAnim;
 			if ( person.ViewDistance > 0 ) guard.ViewDistance = person.ViewDistance;
 			if ( person.HearScale > 0 ) guard.HearScale = person.HearScale;
 			placed++;
@@ -535,7 +536,9 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 
 			var shown = go.AddComponent<ModelRenderer>();
 			shown.Model = model;
-			go.AddComponent<PdLook>().Shade = new Vector4( shade.R, shade.G, shade.B, shade.A ) / 255f;
+			var look = go.AddComponent<PdLook>();
+			look.Shade = new Vector4( shade.R, shade.G, shade.B, shade.A ) / 255f;
+			(look.FloorColour, look.ObjectFlags, look.Room) = (under?.Colour ?? 0x0fff, placed.Flags, pad.Room);
 			var collider = go.AddComponent<ModelCollider>();
 			collider.Model = model;
 			collider.Static = true;

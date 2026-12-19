@@ -10,6 +10,8 @@ sealed partial class PdDirector
 {
 	readonly System.Collections.Generic.Dictionary<int, PdRoomLight> _lights = new();
 	System.Collections.Generic.Dictionary<int, PdRoom> _drawnRooms;
+	System.Collections.Generic.Dictionary<int, System.Collections.Generic.List<PdLook>> _placedByRoom;
+	readonly System.Collections.Generic.Dictionary<int, int> _shownBrightness = new();
 
 	/// <summary>
 	/// How bright a room is drawn against how it was built. The game's drawn brightness also takes
@@ -18,15 +20,39 @@ sealed partial class PdDirector
 	/// </summary>
 	static float Brightness( PdRoomLight light ) => light.Off ? 0.08f : light.Fraction;
 
+	/// <summary>The settled brightness, 0 to 255, that shades whatever stands at a place: full unless a script has changed its room's lights.</summary>
+	internal int BrightnessAt( Vector3 place )
+	{
+		if ( _lights.Count == 0 || _rooms is null ) return LevelLoader.FullBrightness;
+		return _lights.TryGetValue( RoomOf( place ), out var light )
+			? (int)System.Math.Clamp( Brightness( light ) * LevelLoader.FullBrightness, 0, LevelLoader.FullBrightness )
+			: LevelLoader.FullBrightness;
+	}
+
 	void DrawLights()
 	{
 		if ( _drawnRooms is null )
 		{
 			_drawnRooms = new();
 			foreach ( var room in Scene.GetAllComponents<PdRoom>() ) _drawnRooms[room.Number] = room;
+			_placedByRoom = new();
+			foreach ( var look in Scene.GetAllComponents<PdLook>() )
+			{
+				if ( look.Room < 0 ) continue;
+				if ( !_placedByRoom.TryGetValue( look.Room, out var list ) ) _placedByRoom[look.Room] = list = new();
+				list.Add( look );
+			}
 		}
 		foreach ( var (number, light) in _lights )
-			if ( _drawnRooms.TryGetValue( number, out var room ) && room.IsValid() ) room.SetBrightness( Brightness( light ) );
+		{
+			float brightness = Brightness( light );
+			int settled = (int)System.Math.Clamp( brightness * LevelLoader.FullBrightness, 0, LevelLoader.FullBrightness );
+			if ( _shownBrightness.TryGetValue( number, out int shown ) && shown == settled ) continue;
+			_shownBrightness[number] = settled;
+			if ( _drawnRooms.TryGetValue( number, out var room ) && room.IsValid() ) room.SetBrightness( brightness );
+			if ( _placedByRoom.TryGetValue( number, out var placed ) )
+				foreach ( var look in placed ) if ( look.IsValid() ) look.Relight( settled );
+		}
 	}
 
 	const int CrashSite = 0x1c;     // STAGE_CRASHSITE, where the game never sends anyone to a dark-room script

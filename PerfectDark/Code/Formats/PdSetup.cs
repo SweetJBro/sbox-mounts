@@ -158,7 +158,7 @@ public sealed class PdPlacedPerson
 	/// <summary>The id of the script it starts on.</summary>
 	public int Script;
 
-	public int PadPreset, PersonPreset, HearScale, ViewDistance, Team, Squadron;
+	public int PadPreset, PersonPreset, HearScale, ViewDistance, Team, Squadron, NaturalAnim;
 	public uint SpawnFlags, Flags, Flags2;
 
 	/// <summary>Placed but not there until a script brings it in.</summary>
@@ -426,6 +426,7 @@ public static class PdSetup
 				Flags2 = Be.U32( file, at + 28 ),
 				Team = file[at + 32],
 				Squadron = file[at + 33],
+				NaturalAnim = file[at + 41],
 			} );
 		}
 		return people;

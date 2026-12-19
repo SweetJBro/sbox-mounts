@@ -160,6 +160,7 @@ public sealed partial class PdDirector : Component, IPdWorld
 		actor.Tag = guard;
 		actor.Team = guard.Team;
 		actor.Squadron = guard.Squadron;
+		actor.NaturalAnim = guard.NaturalAnim;
 		actor.Settings[0x0093] = guard.ViewDistance;
 		guard.Scripted = true;
 		guard.Hurt = () => { _machine?.Shot( actor ); Witnessed( actor, false ); };
@@ -298,6 +299,8 @@ public sealed partial class PdDirector : Component, IPdWorld
 		if ( _missing.Add( tag ) ) Log.Info( $"Perfect Dark: {Stage}: scripts name object {tag}, which is not in the level here" );
 		return null;
 	}
+
+	const int Unarmed = 1;     // WEAPON_UNARMED
 
 	PdDoorMover Door( int tag ) => Thing( tag )?.GetComponent<PdDoorMover>();
 
@@ -756,6 +759,21 @@ public sealed partial class PdDirector : Component, IPdWorld
 		switch ( c.Number )
 		{
 			// The lighting, weather and look of the place
+			// Turning the player round after a cut scene: the mount's cut scenes leave the player as they were.
+			case 0x0175: return PdOutcome.Done;
+			// if_dangerous_object_nearby: thrown grenades and set mines, which the mount does not have yet.
+			case 0x013D: return PdOutcome.False;
+			// if_chr_weapon_equipped: the weapon in a player's right hand, by the game's number
+			// (aiIfChrHasWeaponEquipped). Empty hands are the game's "unarmed", number 1; a gun that
+			// is not one of the game's has no number and matches nothing.
+			case 0x0060:
+			{
+				if ( _machine.Resolve( self, a[0] ) is not { IsPlayer: true } ) return PdOutcome.False;
+				var hands = Scene.GetAllComponents<PlayerController>().FirstOrDefault()?.Components.Get<BaseInventoryComponent>( FindMode.EverythingInSelfAndDescendants );
+				var held = hands?.ActiveItem;
+				int number = held is null ? Unarmed : held is PdGun gun ? gun.GameNumber : -1;
+				return If( number >= 0 && number == a[1] );
+			}
 			// if_ammo_quantity_lt: how much of one kind of ammo a player carries, not counting what is loaded (bgunGetAmmoCount).
 			case 0x00EB:
 			{

@@ -57,6 +57,9 @@ public sealed class PdWeapon
 	/// <summary>WEAPONFLAG_00008000, "special environment mapping": the gun is lit from the other side.</summary>
 	public bool SpecialLight;
 
+	/// <summary>The game's number for the weapon (its place in g_Weapons), or -1 if the list was not found; and where its record is.</summary>
+	public int Number = -1, Record;
+
 	/// <summary>What its second function does: nothing the mount does yet, shoot, or swing (struct weapon's functions[1]).</summary>
 	public const int SecondNone = 0, SecondShoots = 1, SecondSwings = 3;
 	public int Second;
@@ -146,6 +149,7 @@ public static class PdWeaponTable
 			var gun = new PdWeapon
 			{
 				ViewFile = view,
+				Record = o,
 				Automatic = type == ShootsOn,
 				Damage = float.IsFinite( damage ) && damage > 0 ? damage : 1,
 				Sound = Be.U16( data, f + 0x3a ),
@@ -174,7 +178,44 @@ public static class PdWeaponTable
 
 			guns.Add( gun );
 		}
+		Number( data, guns );
 		return guns;
+	}
+
+	/// <summary>The length of the game's weapon list found by the last read, for checking.</summary>
+	public static int ListLength { get; private set; }
+
+	/// <summary>
+	/// Numbers the guns as the game does: by their place in g_Weapons, a run of pointers into the
+	/// data that leads to their records. The run that leads to the most of them is the list.
+	/// </summary>
+	static void Number( byte[] data, List<PdWeapon> guns )
+	{
+		ListLength = 0;
+		if ( guns.Count < 2 ) return;
+		var byRecord = new Dictionary<uint, PdWeapon>();
+		foreach ( var gun in guns ) byRecord[PdRomLayout.DataAddress + (uint)gun.Record] = gun;
+		uint low = PdRomLayout.DataAddress, high = PdRomLayout.DataAddress + (uint)data.Length;
+
+		int bestStart = -1, bestLength = 0, bestHits = 1;
+		for ( int start = 0; start + 4 <= data.Length; )
+		{
+			int length = 0, hits = 0;
+			while ( start + length * 4 + 4 <= data.Length )
+			{
+				uint pointer = Be.U32( data, start + length * 4 );
+				if ( pointer < low || pointer >= high || (pointer & 3) != 0 ) break;
+				if ( byRecord.ContainsKey( pointer ) ) hits++;
+				length++;
+			}
+			if ( hits > bestHits ) (bestStart, bestLength, bestHits) = (start, length, hits);
+			start += length > 0 ? length * 4 : 4;
+		}
+		if ( bestStart < 0 ) return;
+
+		ListLength = bestLength;
+		for ( int i = 0; i < bestLength; i++ )
+			if ( byRecord.TryGetValue( Be.U32( data, bestStart + i * 4 ), out var gun ) && gun.Number < 0 ) gun.Number = i;
 	}
 
 	/// <summary>
