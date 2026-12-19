@@ -762,6 +762,12 @@ public sealed partial class PdDirector : Component, IPdWorld
 		switch ( c.Number )
 		{
 			// The lighting, weather and look of the place
+			// The mount teleports at once, so a teleport is always as far as its full white (aiIfChrTeleportFullWhite).
+			case 0x01C0: return PdOutcome.True;
+			// if_weapon_thrown, if_weapon_thrown_on_object: the mount does not throw weapons yet.
+			case 0x005E: case 0x005F: return PdOutcome.False;
+			// if_chr_shield_damaged: the mount's characters have no shields.
+			case 0x0168: return PdOutcome.False;
 			// Turning the player round after a cut scene: the mount's cut scenes leave the player as they were.
 			case 0x0175: return PdOutcome.Done;
 			// if_dangerous_object_nearby: thrown grenades and set mines, which the mount does not have yet.

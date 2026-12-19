@@ -454,6 +454,14 @@ public sealed class PdMachine
 			case 0x01C3: self.DarkScript = a[0]; return PdOutcome.Done;
 			// if_chrpresets_target_is_different: it has a target, and it is not its preset character.
 			case 0x0169: return If( self.NaturalAnim == a[0] );
+			// if_chr_target_eq: whether a character (never the player) targets another, or anyone (aiIfChrTarget).
+			case 0x0108:
+			{
+				var who = Resolve( self, a[0] );
+				if ( who is null || who.IsPlayer || a[0] == Player ) return PdOutcome.False;
+				if ( a[2] != 0 ) return If( who.Target != -1 );
+				return If( Resolve( self, a[1] ) is { } aimedAt && who.Target == aimedAt.Number );
+			}
 			case 0x0107: return If( self.Target != -1 && self.PersonPreset != self.Target );
 			case 0x0165:
 			{
