@@ -62,7 +62,8 @@ internal sealed class ModelLoader( int file, float scale, bool includeOptional, 
 		}
 
 		var points = new List<Vector3>();
-		var meshes = ModelBuilding.Meshes( Host, Path, model, toInches, includeOptional, points, hidden, inside: inside );
+		var triangles = new List<int>();
+		var meshes = ModelBuilding.Meshes( Host, Path, model, toInches, includeOptional, points, hidden, inside: inside, allIndices: triangles );
 		if ( meshes.Count == 0 ) return null;
 
 		var builder = Model.Builder.WithName( Path );
@@ -81,9 +82,12 @@ internal sealed class ModelLoader( int file, float scale, bool includeOptional, 
 
 		foreach ( var mesh in meshes ) builder.AddMesh( mesh );
 
-		// A box the size of the model is enough to pick it up, stand on it and shoot it.
+		// A prop placed in a level is as solid as its own surfaces: a door frame or an arch has a way
+		// through it, which a box around the whole of it would block. Props are only ever static here;
+		// characters and guns bring their own boxes when they move, so for them a box is enough.
 		var bounds = BBox.FromPoints( points );
-		if ( bounds.Size.Length > 0.01f ) builder.AddCollisionBox( bounds.Size * 0.5f, bounds.Center );
+		if ( Host.Rom.FileName( file ).StartsWith( 'P' ) && triangles.Count >= 3 ) builder.AddCollisionMesh( points, triangles );
+		else if ( bounds.Size.Length > 0.01f ) builder.AddCollisionBox( bounds.Size * 0.5f, bounds.Center );
 
 		return builder.Create();
 	}
