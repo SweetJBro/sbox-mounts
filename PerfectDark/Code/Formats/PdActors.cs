@@ -10,6 +10,56 @@ public sealed class PdWeapon
 	public const int Shotgun = 0x13;     // WEAPON_SHOTGUN
 
 	/// <summary>
+	/// A slide after a shot: back a quarter of its travel a tick until it is all the way back, then
+	/// forward a sixth a tick, but only while a round is loaded; an empty gun's slide stays back (bgunUpdateSlide).
+	/// </summary>
+	public static (float Back, bool Going) Slide( float back, bool going, float travel, bool loaded, float seconds )
+	{
+		float ticks = seconds * 60;
+		if ( going )
+		{
+			back += travel * 0.25f * ticks;
+			return back >= travel ? (travel, false) : (back, true);
+		}
+		if ( loaded ) back = Math.Max( 0, back - travel / 6 * ticks );
+		return (back, false);
+	}
+
+	/// <summary>
+	/// How far an automatic has spun up, from 0 to 1: firing adds a tick's worth over its acceleration
+	/// ticks, not firing takes it away over its deceleration ticks; with none, at once (bondgun.c).
+	/// </summary>
+	public static float Spin( float spin, bool firing, int accel, int decel, float seconds )
+	{
+		float ticks = seconds * 60;
+		if ( firing ) return accel > 0 ? Math.Min( 1, spin + ticks / accel ) : 1;
+		return decel > 0 ? Math.Max( 0, spin - ticks / decel ) : 0;
+	}
+
+	/// <summary>The time between an automatic's rounds at a spin: its rate goes from the initial to the top rate.</summary>
+	public static float ShotGap( float initialRpm, float topRpm, float spin ) => 60 / (initialRpm + (topRpm - initialRpm) * spin);
+
+	/// <summary>An automatic's rounds a minute when it starts and at full speed, and its spin-up and spin-down ticks.</summary>
+	public float InitialRpm, TopRpm;
+	public int SpinUp, SpinDown;
+
+	/// <summary>
+	/// How long a newly drawn gun takes before it can be used: a tick and then its equip animation,
+	/// or with none, the 23 ticks it takes to swing up (bgunTickIncChangeGun).
+	/// </summary>
+	public static float EquipSeconds( float animation ) => animation > 0 ? animation + 1 / 60f : 23 / 60f;
+
+	/// <summary>Rounds one pull of the trigger fires, from a function's burst flags (bgun0f09a3f8).</summary>
+	public static int BurstOf( uint flags ) =>
+		(flags & 0x00020000) != 0 ? 5 : (flags & 0x00000002) != 0 ? 3 : (flags & 0x00001000) != 0 ? 2 : 1;
+
+	/// <summary>The time between a burst's rounds: three ticks, thirteen for the shotgun (bgun0f09a3f8).</summary>
+	public static float BurstGap( int number ) => (number == Shotgun ? 13 : 3) / 60f;
+
+	/// <summary>Rounds a pull fires with each function.</summary>
+	public int Burst = 1, SecondBurst = 1;
+
+	/// <summary>
 	/// The width in degrees of the cone a gun's shots fall in. The game moves the aim by up to a
 	/// quarter of the spread in degrees either way, whatever the field of view
 	/// (bgunCalculatePlayerShotSpread), so the cone is half the spread wide.
@@ -19,8 +69,21 @@ public sealed class PdWeapon
 	/// <summary>Shots a pull of the trigger makes: six for the shotgun, one for any other gun (handTickAttack).</summary>
 	public static int PelletsOf( int number ) => number == Shotgun ? 6 : 1;
 
+	/// <summary>How long after the trigger the shot goes off, in seconds: when its fire animation reaches the frame its script marks.</summary>
+	public float ShotWait;
+
+	/// <summary>Which cartridge its spent cases are, or -1 for none, and the fire animation's frames at which one pops out.</summary>
+	public int Casing = -1;
+	public List<int> CasingFrames = new(), ReloadCasingFrames = new();
+
+	/// <summary>How far the slide goes back when the gun fires, in the game's units; 0 for a gun without one.</summary>
+	public float SlideTravel;
+
 	/// <summary>The spread figure of the gun's first function.</summary>
 	public float Spread;
+
+	/// <summary>How far an automatic shakes while it fires, each way in the game's units: side, up, forward (recoilsettings).</summary>
+	public float ShakeX, ShakeY, ShakeZ;
 
 	/// <summary>
 	/// How long after a single shot the next can come, in seconds (bgun0f09aba4). The hand kicks for
@@ -190,6 +253,12 @@ public static class PdWeaponTable
 				Automatic = type == ShootsOn,
 				Damage = float.IsFinite( damage ) && damage > 0 ? damage : 1,
 				Spread = Float( data, f + 0x20 ),
+				SlideTravel = Sane( Float( data, f + 0x30 ) ),
+				TopRpm = perMinute >= 30 && perMinute <= 6000 ? perMinute : 0,
+				InitialRpm = type == ShootsOn && Float( data, f + 0x40 ) is var initial and >= 30 and <= 6000 ? initial : perMinute >= 30 && perMinute <= 6000 ? perMinute : 0,
+				SpinUp = type == ShootsOn ? Math.Max( 0, (int)(sbyte)data[f + 0x50] ) : 0,
+				SpinDown = type == ShootsOn ? Math.Max( 0, (int)(sbyte)data[f + 0x51] ) : 0,
+				Burst = PdWeapon.BurstOf( Be.U32( data, f + 0x10 ) ),
 				Sound = Be.U16( data, f + 0x3a ),
 				ViewX = Float( data, o + 0x2c ), ViewY = Float( data, o + 0x30 ), ViewZ = Float( data, o + 0x34 ),
 				Delay = perMinute >= 30 && perMinute <= 6000 ? 60 / perMinute : PdWeapon.ShotTimes( (sbyte)data[f + 0x24], (sbyte)data[f + 0x25], (sbyte)data[f + 0x26], (sbyte)data[f + 0x27], (sbyte)data[f + 0x18] ).Held,
@@ -200,15 +269,21 @@ public static class PdWeaponTable
 				MuzzleZ = Float( data, o + 0x28 ),
 				SpecialLight = (Be.U32( data, o + 0x4c ) & 0x8000) != 0,
 			};
+			if ( Offset( data, Be.U32( data, f + 0x14 ), 0x0c ) is int shake and >= 0 )
+				(gun.ShakeX, gun.ShakeY, gun.ShakeZ) = (Sane( Float( data, shake ) ), Sane( Float( data, shake + 4 ) ), Sane( Float( data, shake + 8 ) ));
 			if ( Offset( data, Be.U32( data, f + 0x08 ), 0x14 ) is int noise and >= 0 )
 				gun.Noise = new PdNoise( Float( data, noise ), Float( data, noise + 4 ), Float( data, noise + 8 ), Float( data, noise + 0x0c ), Float( data, noise + 0x10 ) );
 			gun.EquipAnimation = Script( data, Be.U32( data, o + 0x04 ), gun.EquipSounds, gun.EquipParts, out _, out gun.EquipRate, 0 );
 			gun.FireAnimation = Script( data, Be.U32( data, f + 0x0c ), gun.FireSounds, gun.FireParts, out _, out gun.FireRate, 0 );
+			gun.CasingFrames = CasingFrames( data, Be.U32( data, f + 0x0c ) );
+			gun.ShotWait = gun.FireAnimation >= 0 ? ShotWaitFrame( data, Be.U32( data, f + 0x0c ) ) / gun.FireRate : 0;
 
 			if ( Offset( data, Be.U32( data, o + 0x1c ), 0x14 ) is int ammo and >= 0 )
 			{
 				gun.AmmoKind = Be.S32( data, ammo );
 				gun.ClipSize = Math.Clamp( (int)Be.S16( data, ammo + 8 ), 0, 999 );
+				gun.Casing = Be.S32( data, ammo + 4 ) is int eject and >= 0 and < 4 ? eject : -1;
+				gun.ReloadCasingFrames = CasingFrames( data, Be.U32( data, ammo + 0x0c ) );
 				gun.ReloadAnimation = Script( data, Be.U32( data, ammo + 0x0c ), gun.ReloadSounds, gun.ReloadParts, out gun.ReloadsOneAtATime, out gun.ReloadRate, 0 );
 			}
 
@@ -303,6 +378,7 @@ public static class PdWeaponTable
 			int recovery = data[f + 0x18];
 			gun.Second = PdWeapon.SecondShoots;
 			gun.SecondAutomatic = type == ShootsOn;
+			gun.SecondBurst = PdWeapon.BurstOf( Be.U32( data, f + 0x10 ) );
 			gun.SecondDamage = float.IsFinite( damage ) && damage > 0 ? damage : 1;
 			gun.SecondSound = Be.U16( data, f + 0x3a );
 			gun.SecondDelay = perMinute >= 30 && perMinute <= 6000 ? 60 / perMinute : PdWeapon.ShotTimes( (sbyte)data[f + 0x24], (sbyte)data[f + 0x25], (sbyte)data[f + 0x26], (sbyte)data[f + 0x27], (sbyte)data[f + 0x18] ).Held;
@@ -316,6 +392,8 @@ public static class PdWeaponTable
 			gun.SecondDelay = 0.5f;
 		}
 	}
+
+	static float Sane( float v ) => float.IsFinite( v ) && v >= 0 && v < 100 ? v : 0;
 
 	const uint Swings = 0x003;     // INVENTORYFUNCTYPE_MELEE
 
@@ -337,6 +415,53 @@ public static class PdWeaponTable
 	/// Not acted on: waiting for the trigger to be let go, waits, the speed of a sound, and one
 	/// gun's novelty of pills popping out.
 	/// </summary>
+	/// <summary>
+	/// The frame of a fire animation the shot waits for: the wait its script marks for the shot
+	/// (bgun0f098a44 with 2), or 0 for a shot at once.
+	/// </summary>
+	/// <summary>The frames of an animation at which its script pops a casing out of the gun (its command 9).</summary>
+	public static List<int> CasingFrames( byte[] data, uint script )
+	{
+		var frames = new List<int>();
+		CasingFrames( data, script, frames, 0 );
+		return frames;
+	}
+
+	static void CasingFrames( byte[] data, uint script, List<int> frames, int depth )
+	{
+		const int End = 0, Include = 6, Sometimes = 7, PopCasing = 9;
+		int at = Offset( data, script, 8 );
+		if ( at < 0 || depth > 4 ) return;
+		for ( int i = 0; i < 64 && at + 8 <= data.Length && frames.Count < 16; i++, at += 8 )
+		{
+			int kind = data[at];
+			if ( kind == End ) break;
+			if ( kind == PopCasing ) frames.Add( Be.U16( data, at + 2 ) );
+			if ( kind == Sometimes || kind == Include && data[at + 1] == 0 ) CasingFrames( data, Be.U32( data, at + 4 ), frames, depth + 1 );
+		}
+	}
+
+	public static int ShotWaitFrame( byte[] data, uint script ) => Math.Max( 0, WaitFrame( data, script, 0 ) );
+
+	static int WaitFrame( byte[] data, uint script, int depth )
+	{
+		const int End = 0, WaitTime = 4, Include = 6, Sometimes = 7, ForTheShot = 2;
+		int at = Offset( data, script, 8 );
+		if ( at < 0 || depth > 4 ) return -1;
+		for ( int i = 0; i < 64 && at + 8 <= data.Length; i++, at += 8 )
+		{
+			int kind = data[at];
+			if ( kind == End ) break;
+			if ( kind == WaitTime && Be.U32( data, at + 4 ) == ForTheShot ) return Be.U16( data, at + 2 );
+			if ( kind == Sometimes || kind == Include && data[at + 1] == 0 )
+			{
+				int inner = WaitFrame( data, Be.U32( data, at + 4 ), depth + 1 );
+				if ( inner >= 0 ) return inner;
+			}
+		}
+		return -1;
+	}
+
 	static int Script( byte[] data, uint script, List<(int, int)> sounds, List<(int, int, bool)> parts, out bool repeats, out float rate, int depth )
 	{
 		const int End = 0, Show = 1, Hide = 2, Sound = 5, Include = 6, Sometimes = 7, Repeat = 8, Play = 10;
@@ -614,6 +739,9 @@ public static class PdSoundMap
 /// </summary>
 public static class PdGunView
 {
+	/// <summary>The numbered part a gun's slide rides on (MODELPART_GUN_SLIDE).</summary>
+	public const int SlidePart = 0x33;
+
 	/// <summary>Adds the hand model's meshes to the gun, tying each vertex to the gun's joint with the same part number.</summary>
 	public static void Attach( PdModel gun, PdModel hand )
 	{
@@ -844,8 +972,49 @@ public static class PdStages
 /// shot: rising on a quarter sine over the "out" ticks, settling on a half cosine over the "back"
 /// ticks. Reference: the recoil code in bgun0f09aba4, src/game/bondgun.c, fgsfdsfgs/perfect_dark.
 /// </summary>
+/// <summary>A spent case thrown out of a gun, as the game throws it (casingCreateForHand, casingTick).</summary>
+public static class PdCasing
+{
+	static readonly string[] Files = { "GcartridgeZ", "GcartrifleZ", "GcartblueZ", "GcartshellZ" };
+
+	/// <summary>The cartridge model an ammo's casing is drawn with, or null for ammo that leaves none.</summary>
+	public static string ModelFile( int eject ) => eject >= 0 && eject < Files.Length ? Files[eject] : null;
+
+	/// <summary>
+	/// How fast a casing leaves, in game units a tick, in the frame of the place it leaves from: out
+	/// to the side and up, by a little more at random. Pistols flick them; the magnum drops them straight out.
+	/// </summary>
+	public static (float X, float Y, float Z) Launch( int weapon, float random )
+	{
+		const int Falcon2 = 0x02, MagSec4 = 0x05, Dy357 = 0x08, Dy357Lx = 0x09, Reaper = 0x14, Pp9i = 0x24, Cc13 = 0x25;
+		if ( weapon is Dy357 or Dy357Lx ) return (0, 0, -1);
+		if ( weapon is Pp9i or Cc13 or Falcon2 or MagSec4 )
+			return (-(0.5333333f * (1 + random * 0.0625f)), 2.5f * (1 + random * 0.0625f), 0);
+		if ( weapon == Reaper ) return (-(0.41666666f * (1 + random * 0.125f)), 3.3333333f * (1 + random * 0.125f), 0);
+		return (-(1.4166666f * (1 + random * 0.125f)), 1.6666666f * (1 + random * 0.125f), 0);
+	}
+
+	/// <summary>A casing's height and upward speed after some ticks: gravity takes 1/3.6 a tick from its speed.</summary>
+	public static (float Y, float Speed) Fall( float y, float speed, float ticks )
+	{
+		float next = speed - ticks / 3.6f;
+		return (y + ticks * 0.5f * (speed + next), next);
+	}
+}
+
 public static class PdRecoil
 {
+	/// <summary>
+	/// How far through its kick the gun is. A single shot kicks from the shot. An automatic does not
+	/// kick while it fires (the hand stays in its shooting state and only shakes), and kicks once
+	/// when it stops (bondgun.c, the shooting states).
+	/// </summary>
+	public static float Kick( bool automatic, bool firing, float sinceShot, float sinceStopped, int outTicks, int backTicks )
+	{
+		if ( !automatic ) return Amount( outTicks, backTicks, sinceShot );
+		return firing ? 0 : Amount( outTicks, backTicks, sinceStopped );
+	}
+
 	public static float Amount( int outTicks, int backTicks, float seconds )
 	{
 		float f = seconds * 60;

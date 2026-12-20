@@ -81,6 +81,9 @@ public sealed class PdGunModel : BaseWeaponModel
 	/// <summary>A pause this long ends a burst, and the flashes start again from the first (the game counts bullets per trigger pull).</summary>
 	const float BurstEnds = 0.25f;
 
+	/// <summary>Whether the gun is an automatic, whose fire animation plays once a burst.</summary>
+	[Property] public bool Automatic { get; set; }
+
 	/// <summary>The material slots of a numbered part; none if the model has no such part.</summary>
 	List<int> Slots( int part )
 	{
@@ -126,6 +129,7 @@ public sealed class PdGunModel : BaseWeaponModel
 	void Play( string clip, bool loop, List<SoundEvent> sounds, List<float> times, List<float> partTimes = null, List<int> parts = null, List<bool> partShown = null )
 	{
 		(_sounds, _times, _next, _started) = (sounds, times, 0, 0);
+		_reloadCasing = int.MaxValue;
 		(_partTimes, _parts, _partShown, _nextPart) = (partTimes, parts, partShown, 0);
 		ResetParts();
 		if ( !Renderer.IsValid() || string.IsNullOrEmpty( clip ) ) return;
@@ -147,10 +151,22 @@ public sealed class PdGunModel : BaseWeaponModel
 		if ( EquipClip is null ) Rest(); else Play( EquipClip, false, EquipSounds, EquipTimes, EquipPartTimes, EquipParts, EquipPartShown );
 	}
 
+	TimeSince _sinceStarted = 999;
+
+	/// <summary>Starts the fire animation ahead of a round that waits for one of its frames.</summary>
+	public void StartFire()
+	{
+		if ( FireClip is null ) return;
+		_sinceStarted = 0;
+		Play( FireClip, false, FireSounds, FireTimes, FirePartTimes, FireParts, FirePartShown );
+	}
+
 	public override void OnAttack( Vector3? hitPoint, Vector3? hitNormal )
 	{
 		base.OnAttack( hitPoint, hitNormal );
-		if ( FireClip is not null ) Play( FireClip, false, FireSounds, FireTimes, FirePartTimes, FireParts, FirePartShown );
+		// The fire animation starts once a pull of the trigger: an automatic's later rounds leave it playing (bondgun.c).
+		// A gun whose round waits for its animation started it already, when the trigger was pulled.
+		if ( FireClip is not null && _sinceStarted > 1 && (_sinceShot > BurstEnds || !Automatic) ) Play( FireClip, false, FireSounds, FireTimes, FirePartTimes, FireParts, FirePartShown );
 		Flash();
 	}
 
@@ -179,6 +195,7 @@ public sealed class PdGunModel : BaseWeaponModel
 	{
 		base.OnReloadStart();
 		if ( ReloadClip is not null ) Play( ReloadClip, false, ReloadSounds, ReloadTimes, ReloadPartTimes, ReloadParts, ReloadPartShown );
+		_reloadCasing = 0;
 	}
 
 	protected override void OnStart()
@@ -187,8 +204,97 @@ public sealed class PdGunModel : BaseWeaponModel
 		if ( EquipClip is null ) Rest(); else Play( EquipClip, false, EquipSounds, EquipTimes, EquipPartTimes, EquipParts, EquipPartShown );
 	}
 
+	/// <summary>The model its spent cases are drawn with, the bones they leave from in turn, and the gun's number, which sets how they are thrown.</summary>
+	[Property] public string CasingModel { get; set; }
+	[Property] public List<string> CasingBones { get; set; } = new();
+	[Property] public int CasingWeapon { get; set; }
+	[Property] public SoundEvent Clink { get; set; }
+
+	/// <summary>For a gun that drops its cases while reloading, like the magnum: when, and from which bones.</summary>
+	[Property] public List<float> ReloadCasingTimes { get; set; } = new();
+	[Property] public List<string> ReloadCasingBones { get; set; } = new();
+
+	int _casingTurn, _reloadCasing = int.MaxValue;
+	Model _casingModel;
+
+	/// <summary>Throws a spent case from the next of its eject points, as each round does (bgunCreateFx).</summary>
+	public void EjectCasing()
+	{
+		if ( CasingBones.Count == 0 ) return;
+		Throw( CasingBones[_casingTurn++ % CasingBones.Count] );
+	}
+
+	/// <summary>
+	/// One case: from the bone's place, thrown at the game's speed for this gun in the bone's own frame,
+	/// spinning, at ten times the gun model's scale as the game draws it (casingCreateForHand).
+	/// </summary>
+	void Throw( string bone )
+	{
+		if ( string.IsNullOrEmpty( CasingModel ) || !Renderer.IsValid() || !Renderer.TryGetBoneTransform( bone, out var at ) ) return;
+		_casingModel ??= Model.Load( CasingModel );
+		if ( _casingModel is null || _casingModel.IsError ) return;
+
+		var (x, y, z) = Formats.PdCasing.Launch( CasingWeapon, Game.Random.Float() );
+		// Game units a tick in the game's axes, to scene units a second in the scene's.
+		var velocity = at.Rotation * new Vector3( z, x, y ) * (60 * ModelBuilding.Inches);
+		bool pistol = CasingWeapon is 0x02 or 0x05 or 0x24 or 0x25;
+		float turn = (pistol ? 0.39263657f : 0.09815914f) * 240 * 57.29578f;
+		var spin = new Angles( Game.Random.Float( -turn, turn ), Game.Random.Float( -turn, turn ), Game.Random.Float( -turn, turn ) );
+
+		// It goes once it falls below the floor beneath where it left.
+		var floor = Scene.Trace.Ray( at.Position, at.Position + Vector3.Down * 400 ).WithoutTags( "player", "trigger" ).Run();
+		var go = new GameObject( true, "Casing" );
+		go.WorldTransform = new Transform( at.Position, at.Rotation, at.Scale * 10 );
+		go.AddComponent<ModelRenderer>().Model = _casingModel;
+		var flight = go.AddComponent<PdCasingFlight>();
+		(flight.Velocity, flight.Spin, flight.Clink) = (velocity, spin, Clink);
+		flight.Ground = floor.Hit ? floor.HitPosition.z : at.Position.z - 400;
+	}
+
+	/// <summary>The bone the gun's slide rides on, if it has one, and how far back it goes when the gun fires, in model units.</summary>
+	[Property] public string SlideBone { get; set; }
+	[Property] public float SlideTravel { get; set; }
+
+	/// <summary>Whether a round is loaded: an empty gun's slide stays back.</summary>
+	public bool Loaded { get; set; } = true;
+
+	float _slideBack;
+	bool _slideGoing;
+
+	/// <summary>Sends the slide back, as each shot does (bgunStartSlide).</summary>
+	public void StartSlide() => _slideGoing = SlideTravel > 0;
+
+	/// <summary>
+	/// Puts the slide where it is in its travel: from its parent's pose and its own rest offset, then
+	/// back along its own length (bgunUpdateSlide). An override replaces the bone's whole pose, so it is set every frame.
+	/// </summary>
+	void PlaceSlide()
+	{
+		if ( SlideTravel <= 0 || string.IsNullOrEmpty( SlideBone ) || !Renderer.IsValid() || Renderer.SceneModel is not { } drawn || Renderer.Model is not { } model ) return;
+		(_slideBack, _slideGoing) = Formats.PdWeapon.Slide( _slideBack, _slideGoing, SlideTravel, Loaded, Time.Delta );
+		if ( model.Bones.GetBone( SlideBone ) is not { } bone ) return;
+
+		var inModel = global::Transform.Zero;
+		var line = new List<BoneCollection.Bone>();
+		for ( var b = bone.Parent; b is not null; b = b.Parent ) line.Insert( 0, b );
+		foreach ( var b in line )
+		{
+			if ( !Renderer.TryGetBoneTransformLocal( b.Name, out var local ) ) return;
+			inModel = inModel.ToWorld( local.WithScale( 1 ) );
+		}
+		var at = inModel.ToWorld( bone.LocalTransform.WithScale( 1 ) );
+		// The game's backwards is its slide's own -z, which is this model's -x.
+		drawn.SetBoneOverride( bone.Index, at.WithPosition( at.Position + at.Rotation * new Vector3( -_slideBack, 0, 0 ) ) );
+	}
+
 	protected override void OnUpdate()
 	{
+		PlaceSlide();
+		while ( _reloadCasing < ReloadCasingTimes.Count && _started >= ReloadCasingTimes[_reloadCasing] )
+		{
+			if ( ReloadCasingBones.Count > 0 ) Throw( ReloadCasingBones[_reloadCasing % ReloadCasingBones.Count] );
+			_reloadCasing++;
+		}
 		if ( PdGun.Hands != _hands ) UseHands();
 		if ( _flash >= 0 && _flashed >= FlashSeconds ) { Show( _flash, false ); _flash = -1; }
 

@@ -114,6 +114,23 @@ internal sealed class GunViewLoader( PdWeapon weapon, int handFile ) : ResourceL
 		if ( frames.Count == 1 ) clip.AddFrame( new List<Transform>( world ) );
 	}
 
+	/// <summary>The joint of the gun's model that carries its slide (numbered part 0x33), or -1.</summary>
+	internal static int SlideJoint( GameMount host, PdWeapon weapon ) => Joints( host, weapon, PdGunView.SlidePart ) is [var j, ..] ? j : -1;
+
+	/// <summary>The joints of the gun's model with any of these part numbers, in the order the numbers are given.</summary>
+	internal static System.Collections.Generic.List<int> Joints( GameMount host, PdWeapon weapon, params int[] numbers )
+	{
+		var found = new System.Collections.Generic.List<int>();
+		try
+		{
+			var model = PdModelReader.Read( host.Rom.ReadFile( weapon.ViewFile ), host.Materials.Size );
+			foreach ( int number in numbers )
+				if ( model.Joints.FindIndex( j => j.Number == number ) is int i and >= 0 ) found.Add( i );
+		}
+		catch ( System.Exception ) { }
+		return found;
+	}
+
 	/// <summary>How long one of this gun's animations lasts, or zero if it has none.</summary>
 	internal static float Seconds( GameMount host, int animation, float rate )
 		=> host.Animations is { } a && animation >= 0 && animation < a.All.Count && rate > 0 ? a.All[animation].Frames / rate : 0;

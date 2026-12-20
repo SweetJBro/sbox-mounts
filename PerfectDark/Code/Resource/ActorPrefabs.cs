@@ -115,6 +115,15 @@ internal sealed class GunPrefab( PdWeapon weapon, string title, int worldFile, s
 		(gun.NoiseLeast, gun.NoiseMost, gun.NoiseStep, gun.NoiseFallBase, gun.NoiseFallRest) = (weapon.Noise.Least, weapon.Noise.Most, weapon.Noise.Step, weapon.Noise.FallBase, weapon.Noise.FallRest);
 		gun.KickUp = weapon.RecoilAngle;
 		(gun.KickOutTicks, gun.KickBackTicks) = (weapon.RecoilOutTicks, weapon.RecoilBackTicks);
+		gun.Automatic = weapon.Automatic;
+		gun.ShotWait = System.Math.Clamp( weapon.ShotWait, 0, 1 );
+		// A single-shot gun's first function fires one round a pull in this mount; an automatic's least burst holds.
+		gun.Burst = weapon.Automatic ? weapon.Burst : 1;
+		gun.SecondBurst = weapon.SecondAutomatic ? 1 : weapon.SecondBurst;
+		gun.BurstGap = PdWeapon.BurstGap( weapon.Number );
+		(gun.InitialRpm, gun.TopRpm, gun.SpinUp, gun.SpinDown) = (weapon.InitialRpm, weapon.TopRpm, weapon.SpinUp, weapon.SpinDown);
+		if ( weapon.SpinUp > 0 && weapon.InitialRpm > 0 ) gun.PrimaryDelay = PdWeapon.ShotGap( weapon.InitialRpm, weapon.TopRpm, 0 );
+		gun.Shake = new Vector3( weapon.ShakeZ, weapon.ShakeX, weapon.ShakeY ) * ModelBuilding.Inches;     // forward, side, up
 		return true;
 	}
 
@@ -123,7 +132,7 @@ internal sealed class GunPrefab( PdWeapon weapon, string title, int worldFile, s
 	{
 		gun.UsesAmmo = false;
 		gun.UsesClips = false;
-		gun.DeployTime = 0.2f;
+		gun.DeployTime = System.Math.Min( PdWeapon.EquipSeconds( host is null ? 0 : GunViewLoader.Seconds( host, weapon.EquipAnimation, weapon.EquipRate ) ), 3 );
 		// Held, every gun fires again: an automatic at its rate, a single-shot gun once its kick and
 		// recovery are over (bondgun.c). A single-shot gun pressed afresh may fire sooner.
 		gun.PrimaryAutomatic = true;
@@ -152,6 +161,9 @@ internal sealed class GunPrefab( PdWeapon weapon, string title, int worldFile, s
 		gun.Ballistics = shots;
 	}
 
+	/// <summary>The clink a spent case makes as it lands (SFX_8051).</summary>
+	const int CasingClink = 0x8051;
+
 	static SoundEvent SecondSoundOf( GameMount host, int sound )
 	{
 		int number = PdSoundMap.Resolve( host.Rom.DataSegment, sound );
@@ -162,6 +174,27 @@ internal sealed class GunPrefab( PdWeapon weapon, string title, int worldFile, s
 	sealed class Presentation( PdWeapon weapon, int worldFile, bool view ) : ResourceLoader<GameMount>
 	{
 		protected override object Load() => Loading.Try( Path, () => view ? View() : Held() );
+
+		/// <summary>
+		/// What the gun throws out: a case each round from its eject point, the Reaper's from its two in
+		/// turn (bgunCreateFx); the magnum's six as it reloads, from the places its reload script names.
+		/// </summary>
+		void Casings( PdGunModel shown, PdWeapon weapon )
+		{
+			if ( PdCasing.ModelFile( weapon.Casing ) is not { } file || Host.Rom.FindFile( file ) is not (int casingFile and > 0) || Host.ModelPath( casingFile ) is not { } path ) return;
+			shown.CasingModel = path;
+			shown.CasingWeapon = weapon.Number;
+			shown.Clink = SecondSoundOf( Host, CasingClink );
+			const int Dy357 = 0x08, Dy357Lx = 0x09, Reaper = 0x14;
+			if ( weapon.Number is Dy357 or Dy357Lx )
+			{
+				foreach ( int j in GunViewLoader.Joints( Host, weapon, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f ) ) shown.ReloadCasingBones.Add( ModelBuilding.JointName( j ) );
+				foreach ( int frame in weapon.ReloadCasingFrames ) shown.ReloadCasingTimes.Add( frame / weapon.ReloadRate );
+				return;
+			}
+			var points = weapon.Number == Reaper ? GunViewLoader.Joints( Host, weapon, 0x30, 0x31 ) : GunViewLoader.Joints( Host, weapon, 0x3c );
+			foreach ( int j in points ) shown.CasingBones.Add( ModelBuilding.JointName( j ) );
+		}
 
 		/// <summary>The first-person gun: the game's own view model, facing the way characters do.</summary>
 		object View()
@@ -190,6 +223,13 @@ internal sealed class GunPrefab( PdWeapon weapon, string title, int worldFile, s
 				shown.IdleClip = GunViewLoader.Idle;
 				shown.EquipClip = weapon.EquipAnimation >= 0 ? GunViewLoader.Equip : null;
 				shown.FireClip = weapon.FireAnimation >= 0 ? GunViewLoader.Fire : null;
+				shown.Automatic = weapon.Automatic;
+				Casings( shown, weapon );
+				if ( weapon.SlideTravel > 0 && GunViewLoader.SlideJoint( Host, weapon ) is int slide and >= 0 )
+				{
+					shown.SlideBone = ModelBuilding.JointName( slide );
+					shown.SlideTravel = weapon.SlideTravel * GameMount.BodyScale * ModelBuilding.Inches;
+				}
 				shown.ReloadClip = weapon.ReloadAnimation >= 0 ? GunViewLoader.Reload : null;
 				shown.ModelBase = Parent.Path;
 				Sounds( weapon.EquipSounds, shown.EquipSounds, shown.EquipTimes, weapon.EquipRate );

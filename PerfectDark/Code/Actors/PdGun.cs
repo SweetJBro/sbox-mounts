@@ -58,6 +58,18 @@ public sealed class PdGun : BaseCombatWeapon
 	[Property] public float KickUp { get; set; }
 
 	/// <summary>Ticks of a sixtieth of a second the kick takes going out and coming back.</summary>
+	/// <summary>Whether the gun is an automatic: it shakes while firing and kicks once when it stops.</summary>
+	[Property] public bool Automatic { get; set; }
+
+	/// <summary>How far an automatic shakes each way while firing: forward, side, up.</summary>
+	[Property] public Vector3 Shake { get; set; }
+
+	bool _firing;
+	TimeSince _stopped = 999;
+
+	/// <summary>Still firing: the trigger is held and the last round went no longer ago than the gun's rate allows.</summary>
+	bool Firing => Automatic && Input.Down( "attack1" ) && TimeSinceShoot < PrimaryDelay * 2 + 0.05f;
+
 	[Property] public int KickOutTicks { get; set; }
 	[Property] public int KickBackTicks { get; set; }
 
@@ -82,18 +94,98 @@ public sealed class PdGun : BaseCombatWeapon
 
 	public override bool CanSecondaryAttack() => Second != PdWeapon.SecondNone && NextSecondaryFire <= 0 && (Second == PdWeapon.SecondSwings ? !IsReloading : CanPrimaryAttack());
 
+	/// <summary>How long after the trigger the round goes off: the fire animation starts at once, the shot at its marked frame.</summary>
+	[Property] public float ShotWait { get; set; }
+
+	TimeUntil _shotDue;
+	bool _shotPending;
+
+	public override void PrimaryAttack()
+	{
+		// A fresh pull starts a burst; each round after it counts down what is left.
+		if ( _burstLeft > 0 ) _burstLeft--;
+		else if ( Holder is PlayerController && Input.Pressed( "attack1" ) ) _burstLeft = System.Math.Max( 0, Burst - 1 );
+		if ( ShotWait <= 0 || _shotPending ) { base.PrimaryAttack(); return; }
+		// The animation goes first; the round follows when it reaches its frame (bondgun.c waits on the fire script).
+		_shotPending = true;
+		_shotDue = ShotWait;
+		SetNextPrimaryFire( ShotWait + PrimaryDelay );
+		ViewModel?.GetComponent<PdGunModel>()?.StartFire();
+	}
+
+	void FireWhenDue()
+	{
+		if ( !_shotPending || !_shotDue ) return;
+		if ( !IsHeld ) { _shotPending = false; return; }
+		try { base.PrimaryAttack(); }
+		finally { _shotPending = false; }
+	}
+
+	/// <summary>Rounds one pull fires with each function: an automatic's least burst, a single-shot gun's whole burst (bondgun.c).</summary>
+	[Property] public int Burst { get; set; } = 1;
+	[Property] public int SecondBurst { get; set; } = 1;
+
+	/// <summary>The time between a single-shot burst's rounds.</summary>
+	[Property] public float BurstGap { get; set; } = 3 / 60f;
+
+	/// <summary>An automatic's rounds a minute when it starts and at full speed, and the ticks it takes to spin up and down.</summary>
+	[Property] public float InitialRpm { get; set; }
+	[Property] public float TopRpm { get; set; }
+	[Property] public int SpinUp { get; set; }
+	[Property] public int SpinDown { get; set; }
+
+	float _spin;
+
+	/// <summary>A gun that spins up, like the Reaper, fires faster the longer the trigger is held (bondgun.c).</summary>
+	void SpinUpOrDown()
+	{
+		if ( SpinUp <= 0 || TopRpm <= InitialRpm || InitialRpm <= 0 || Holder is not PlayerController ) return;
+		bool firing = IsHeld && !IsReloading && HasPrimaryAmmo() && Input.Down( "attack1" );
+		_spin = PdWeapon.Spin( _spin, firing, SpinUp, SpinDown, Time.Delta );
+		PrimaryDelay = PdWeapon.ShotGap( InitialRpm, TopRpm, _spin );
+	}
+
+	int _burstLeft, _secondLeft;
+	TimeUntil _secondNext;
+
+	/// <summary>Whether a burst may go on: the gun is in hand, loaded, and not reloading.</summary>
+	bool MayGoOn => IsHeld && !IsReloading && HasPrimaryAmmo() && Holder is PlayerController;
+
+	/// <summary>Fires the rest of a burst once its rounds are due, whether or not the trigger is still held.</summary>
+	void GoOnWithBursts()
+	{
+		if ( _burstLeft > 0 && !MayGoOn ) _burstLeft = 0;
+		if ( _secondLeft > 0 && !MayGoOn ) _secondLeft = 0;
+		if ( _burstLeft > 0 && NextPrimaryFire <= 0 && !_shotPending ) PrimaryAttack();
+		if ( _secondLeft > 0 && _secondNext )
+		{
+			_secondLeft--;
+			_secondNext = BurstGap;
+			FireSecond();
+		}
+	}
+
+	/// <summary>One round shot the second way: its own damage, sound and rate, from the same magazine.</summary>
+	void FireSecond()
+	{
+		var (shots, sound, delay) = (Ballistics, AttackSound, PrimaryDelay);
+		var second = shots;
+		second.Damage = SecondDamage;
+		(Ballistics, AttackSound, PrimaryDelay) = (second, SecondSound ?? sound, SecondaryDelay);
+		try { base.PrimaryAttack(); }
+		finally { (Ballistics, AttackSound, PrimaryDelay) = (shots, sound, delay); }
+	}
+
 	public override void SecondaryAttack()
 	{
 		if ( Second == PdWeapon.SecondShoots )
 		{
-			// Shot the second way: its own damage, sound and rate, from the same magazine.
-			var (shots, sound, delay) = (Ballistics, AttackSound, PrimaryDelay);
-			var second = shots;
-			second.Damage = SecondDamage;
-			(Ballistics, AttackSound, PrimaryDelay) = (second, SecondSound ?? sound, SecondaryDelay);
-			try { base.PrimaryAttack(); }
-			finally { (Ballistics, AttackSound, PrimaryDelay) = (shots, sound, delay); }
-			SetNextSecondaryFire( SecondaryDelay );
+			FireSecond();
+			// A burst: the rest of its rounds follow on their own, a few ticks apart.
+			_secondLeft = Holder is PlayerController ? System.Math.Max( 0, SecondBurst - 1 ) : 0;
+			_secondNext = BurstGap;
+			SetNextSecondaryFire( SecondaryDelay + _secondLeft * BurstGap );
+			if ( _secondLeft > 0 ) SetNextPrimaryFire( SecondaryDelay + _secondLeft * BurstGap );
 			return;
 		}
 
@@ -153,6 +245,7 @@ public sealed class PdGun : BaseCombatWeapon
 		base.OnShootEffects( shot );
 		if ( Holder is PlayerController )
 		{
+			if ( ViewModel?.GetComponent<PdGunModel>() is { } drawn ) { drawn.StartSlide(); drawn.EjectCasing(); }
 			// The level's scripts hear the shot and notice where it went.
 			if ( !shot.NoEvents ) PdDirector.Of( Scene )?.PlayerFired( Noise, shot.Origin ?? WorldPosition, shot.HitPosition, shot.HitObject );
 			return;
@@ -168,6 +261,10 @@ public sealed class PdGun : BaseCombatWeapon
 	protected override void OnUpdate()
 	{
 		base.OnUpdate();
+		FireWhenDue();
+		GoOnWithBursts();
+		if ( ViewModel?.GetComponent<PdGunModel>() is { } shown ) shown.Loaded = HasPrimaryAmmo();
+		SpinUpOrDown();
 		// In someone's inventory, drawn or put away, it is shown by its view and held models instead.
 		bool carried = IsHeld || Inventory.IsValid();
 		if ( PickupRenderer.IsValid() && PickupRenderer.Enabled == carried ) PickupRenderer.Enabled = !carried;
@@ -189,7 +286,10 @@ public sealed class PdGun : BaseCombatWeapon
 		}
 
 		// Out on a quarter sine, back on a half cosine, as the game times it.
-		float kick = Formats.PdRecoil.Amount( KickOutTicks, KickBackTicks, TimeSinceShoot );
+		bool firing = Firing;
+		if ( _firing && !firing ) _stopped = 0;
+		_firing = firing;
+		float kick = Formats.PdRecoil.Kick( Automatic, firing, TimeSinceShoot, _stopped, KickOutTicks, KickBackTicks );
 
 		// A little weight: the gun trails the view as it turns and catches up, hands and all.
 		if ( !_trailing ) (_trail, _trailing) = (view.Rotation, true);
@@ -200,6 +300,8 @@ public sealed class PdGun : BaseCombatWeapon
 
 		var rotation = aim * Rotation.FromPitch( -KickUp * kick );
 		var position = view.Position + aim * ViewOffset - aim.Forward * (KickBack * kick);
+		// While an automatic fires, it shakes a little every frame (bondgun.c, the hand's position while firing).
+		if ( firing ) position += aim * new Vector3( Shake.x * (Game.Random.Float() - 0.5f), Shake.y * (Game.Random.Float() - 0.5f), Shake.z * (Game.Random.Float() - 0.5f) );
 		ViewModel.WorldTransform = new Transform( position, rotation );
 
 		// Outside arms are placed from the gun, so they are placed again now that it has moved.
