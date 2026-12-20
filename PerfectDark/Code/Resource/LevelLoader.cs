@@ -509,7 +509,7 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 			// doors keep to their frames.
 			var bounds = Host.ModelBounds( file );
 			PdFloor.Ground? landed = null;
-			var m = PdPlacement.PlaceObject( pad, placed, bounds, table[placed.Model].Scale, placed.Type == PdPlacedObject.Door || floor is null ? null : ( x, y, z, h ) => landed = floor.Below( x, y, z, pad.Room, h ) );
+			var m = PdPlacement.PlaceObject( pad, placed, bounds, table[placed.Model].Scale, !PdPlacedObject.Drops( placed ) || floor is null ? null : ( x, y, z, h ) => landed = floor.Below( x, y, z, pad.Room, h ) );
 
 			// What it is shaded by: the floor it stands on, or for anything not dropped the floor below it.
 			var under = landed ?? floor?.Below( m[9], m[10], m[11], pad.Room );

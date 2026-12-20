@@ -108,12 +108,19 @@ internal static class ModelBuilding
 
 			var indices = part.Indices;
 
-			// Drawn with front faces culled (a flipped door), a model shows its other sides: the
-			// same triangles wound the other way, lit from the other side.
-			if ( inside && !part.TwoSided )
+			// A flipped door is drawn through its placement scaled by -1 (func0f08c424), which turns it
+			// through its own centre and mirrors it, and with front faces culled to make up for the
+			// mirror. Here the same: every point and facing turned through the centre, and the
+			// triangles wound the other way so their outsides still show.
+			if ( inside )
 			{
-				indices = PdWinding.Reversed( indices );
-				for ( int i = 0; i < vertices.Length; i++ ) vertices[i].Normal = -vertices[i].Normal;
+				for ( int i = 0; i < vertices.Length; i++ )
+				{
+					vertices[i].Position = -vertices[i].Position;
+					vertices[i].Normal = -vertices[i].Normal;
+					points[i] = vertices[i].Position;
+				}
+				if ( !part.TwoSided ) indices = PdWinding.Reversed( indices );
 			}
 
 			// With back-face culling switched off both faces show: the back is a second copy of the
