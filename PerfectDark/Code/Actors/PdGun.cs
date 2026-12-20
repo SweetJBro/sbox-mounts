@@ -98,9 +98,9 @@ public sealed class PdGun : BaseCombatWeapon
 	}
 
 	/// <summary>
-	/// The mount's own aimer for these guns: a small box, open at its corners, and faint guide lines
-	/// out from it. It behaves as the game's sight does (sightDrawDefault): over a living character
-	/// it closes in, red for an enemy and blue for a friend (the same team).
+	/// The mount's own aimer for these guns: a small green cross with a thin level line running out
+	/// to each side past a gap. It behaves as the game's sight does (sightDrawDefault): over a living
+	/// character it closes in, red for an enemy and blue for a friend (the same team).
 	/// </summary>
 	public override void DrawCrosshair( Painter painter, Vector2 center )
 	{
@@ -108,25 +108,23 @@ public sealed class PdGun : BaseCombatWeapon
 		float unit = Screen.Height / 360f;
 		var someone = OnSomeone();
 		bool onSomeone = someone is not null;
-		float half = (onSomeone ? 5 : 7) * unit, open = (onSomeone ? 2.5f : 3.5f) * unit;
 		bool friend = onSomeone && PdDirector.Of( Scene )?.FriendOfPlayer( someone ) == true;
-		var colour = !onSomeone ? new Color( 0.55f, 1f, 0.6f, 0.8f ) : friend ? new Color( 0.3f, 0.5f, 1f, 0.85f ) : new Color( 1f, 0.25f, 0.2f, 0.85f );
+		var colour = !onSomeone ? new Color( 0.35f, 1f, 0.35f, 0.85f ) : friend ? new Color( 0.3f, 0.5f, 1f, 0.9f ) : new Color( 1f, 0.25f, 0.2f, 0.9f );
+		float arm = (onSomeone ? 2f : 3f) * unit, gap = (onSomeone ? 6f : 10f) * unit, reach = 70 * unit;
 
 		painter.BlendMode = BlendMode.Normal;
-		painter.Stroke = Stroke.Solid( colour.WithAlpha( 0.18f ), 1 );
-		float reach = 60 * unit;
-		painter.Line( center + new Vector2( -half - reach, 0 ), center + new Vector2( -half - 2, 0 ) );
-		painter.Line( center + new Vector2( half + 2, 0 ), center + new Vector2( half + reach, 0 ) );
-		painter.Line( center + new Vector2( 0, -half - reach ), center + new Vector2( 0, -half - 2 ) );
-		painter.Line( center + new Vector2( 0, half + 2 ), center + new Vector2( 0, half + reach ) );
+		// The level line, fading toward its ends.
+		painter.Stroke = Stroke.Solid( colour.WithAlpha( colour.a * 0.55f ), 1 );
+		painter.Line( center + new Vector2( -gap - reach * 0.5f, 0 ), center + new Vector2( -gap, 0 ) );
+		painter.Line( center + new Vector2( gap, 0 ), center + new Vector2( gap + reach * 0.5f, 0 ) );
+		painter.Stroke = Stroke.Solid( colour.WithAlpha( colour.a * 0.25f ), 1 );
+		painter.Line( center + new Vector2( -gap - reach, 0 ), center + new Vector2( -gap - reach * 0.5f, 0 ) );
+		painter.Line( center + new Vector2( gap + reach * 0.5f, 0 ), center + new Vector2( gap + reach, 0 ) );
 
+		// The cross at the centre.
 		painter.Stroke = Stroke.Solid( colour, 1.5f );
-		foreach ( var (sx, sy) in new[] { (-1f, -1f), (1f, -1f), (-1f, 1f), (1f, 1f) } )
-		{
-			var corner = center + new Vector2( sx * half, sy * half );
-			painter.Line( corner, corner - new Vector2( sx * (half - open), 0 ) );
-			painter.Line( corner, corner - new Vector2( 0, sy * (half - open) ) );
-		}
+		painter.Line( center + new Vector2( -arm, 0 ), center + new Vector2( arm, 0 ) );
+		painter.Line( center + new Vector2( 0, -arm ), center + new Vector2( 0, arm ) );
 	}
 
 	PdGuard OnSomeone()
