@@ -259,7 +259,7 @@ public sealed class PdGunModel : BaseWeaponModel
 	public bool Loaded { get; set; } = true;
 
 	float _slideBack;
-	bool _slideGoing;
+	bool _slideGoing, _slideOverridden;
 
 	/// <summary>Sends the slide back, as each shot does (bgunStartSlide).</summary>
 	public void StartSlide() => _slideGoing = SlideTravel > 0;
@@ -273,6 +273,16 @@ public sealed class PdGunModel : BaseWeaponModel
 		if ( SlideTravel <= 0 || string.IsNullOrEmpty( SlideBone ) || !Renderer.IsValid() || Renderer.SceneModel is not { } drawn || Renderer.Model is not { } model ) return;
 		(_slideBack, _slideGoing) = Formats.PdWeapon.Slide( _slideBack, _slideGoing, SlideTravel, Loaded, Time.Delta );
 		if ( model.Bones.GetBone( SlideBone ) is not { } bone ) return;
+
+		// At rest the slide is left to its animations. Overrides go all together, and the outside
+		// arms set theirs again every frame before drawing.
+		if ( _slideBack <= 0 && !_slideGoing )
+		{
+			if ( _slideOverridden ) drawn.ClearBoneOverrides();
+			_slideOverridden = false;
+			return;
+		}
+		_slideOverridden = true;
 
 		var inModel = global::Transform.Zero;
 		var line = new List<BoneCollection.Bone>();

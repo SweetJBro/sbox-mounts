@@ -10,6 +10,14 @@ public sealed class PdWeapon
 	public const int Shotgun = 0x13;     // WEAPON_SHOTGUN
 
 	/// <summary>
+	/// Whether a fresh press of a single-shot gun may fire before a held trigger would: only inside the
+	/// wait its own last shot set, once the tap time is past, and not while a shot waits for its frame.
+	/// A longer wait than that one was set by something else (drawing it, a swing, a burst) and stands.
+	/// </summary>
+	public static bool MayTapEarly( float sinceShot, float tapDelay, float heldDelay, float waitLeft, bool shotPending ) =>
+		tapDelay >= 0 && !shotPending && sinceShot >= tapDelay && sinceShot < heldDelay && waitLeft <= heldDelay - sinceShot + 0.02f;
+
+	/// <summary>
 	/// A slide after a shot: back a quarter of its travel a tick until it is all the way back, then
 	/// forward a sixth a tick, but only while a round is loaded; an empty gun's slide stays back (bgunUpdateSlide).
 	/// </summary>

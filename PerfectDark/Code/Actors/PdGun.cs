@@ -50,7 +50,7 @@ public sealed class PdGun : BaseCombatWeapon
 	protected override void OnControl()
 	{
 		// A fresh press of a single-shot gun may come before a held trigger would fire again.
-		if ( TapDelay >= 0 && Input.Pressed( "attack1" ) && TimeSinceShoot >= TapDelay && NextPrimaryFire > 0 ) SetNextPrimaryFire( 0 );
+		if ( Input.Pressed( "attack1" ) && NextPrimaryFire > 0 && PdWeapon.MayTapEarly( TimeSinceShoot, TapDelay, PrimaryDelay, NextPrimaryFire, _shotPending ) ) SetNextPrimaryFire( 0 );
 		base.OnControl();
 	}
 
@@ -102,10 +102,13 @@ public sealed class PdGun : BaseCombatWeapon
 
 	public override void PrimaryAttack()
 	{
+		// A round already waiting for its frame is the one this pull fires.
+		if ( _shotPending ) return;
 		// A fresh pull starts a burst; each round after it counts down what is left.
 		if ( _burstLeft > 0 ) _burstLeft--;
 		else if ( Holder is PlayerController && Input.Pressed( "attack1" ) ) _burstLeft = System.Math.Max( 0, Burst - 1 );
-		if ( ShotWait <= 0 || _shotPending ) { base.PrimaryAttack(); return; }
+		// Guards fire at once: the wait belongs to the player's own animation.
+		if ( ShotWait <= 0 || Holder is not PlayerController ) { base.PrimaryAttack(); return; }
 		// The animation goes first; the round follows when it reaches its frame (bondgun.c waits on the fire script).
 		_shotPending = true;
 		_shotDue = ShotWait;
@@ -117,8 +120,8 @@ public sealed class PdGun : BaseCombatWeapon
 	{
 		if ( !_shotPending || !_shotDue ) return;
 		if ( !IsHeld ) { _shotPending = false; return; }
-		try { base.PrimaryAttack(); }
-		finally { _shotPending = false; }
+		_shotPending = false;
+		base.PrimaryAttack();
 	}
 
 	/// <summary>Rounds one pull fires with each function: an automatic's least burst, a single-shot gun's whole burst (bondgun.c).</summary>
@@ -143,6 +146,9 @@ public sealed class PdGun : BaseCombatWeapon
 		bool firing = IsHeld && !IsReloading && HasPrimaryAmmo() && Input.Down( "attack1" );
 		_spin = PdWeapon.Spin( _spin, firing, SpinUp, SpinDown, Time.Delta );
 		PrimaryDelay = PdWeapon.ShotGap( InitialRpm, TopRpm, _spin );
+		// The game builds its rounds up frame by frame at the rate of the moment, so a wait set at a
+		// slower rate is cut to what the rate now allows.
+		if ( firing && NextPrimaryFire > PrimaryDelay - TimeSinceShoot ) SetNextPrimaryFire( System.Math.Max( 0, PrimaryDelay - TimeSinceShoot ) );
 	}
 
 	int _burstLeft, _secondLeft;
@@ -239,13 +245,17 @@ public sealed class PdGun : BaseCombatWeapon
 	/// <summary>The gun as it lies in the world to be picked up. Not drawn while someone holds it.</summary>
 	[Property] public ModelRenderer PickupRenderer { get; set; }
 
+	float _lastRoundFrame = -1;
+
 	/// <summary>A guard's shot lights the flash on the gun in its hand.</summary>
 	protected override void OnShootEffects( ShotEffect shot )
 	{
 		base.OnShootEffects( shot );
 		if ( Holder is PlayerController )
 		{
-			if ( ViewModel?.GetComponent<PdGunModel>() is { } drawn ) { drawn.StartSlide(); drawn.EjectCasing(); }
+			// Effects come once a pellet; a round's slide and case come once a round.
+			if ( _lastRoundFrame != Time.Now && ViewModel?.GetComponent<PdGunModel>() is { } drawn ) { drawn.StartSlide(); drawn.EjectCasing(); }
+			_lastRoundFrame = Time.Now;
 			// The level's scripts hear the shot and notice where it went.
 			if ( !shot.NoEvents ) PdDirector.Of( Scene )?.PlayerFired( Noise, shot.Origin ?? WorldPosition, shot.HitPosition, shot.HitObject );
 			return;
