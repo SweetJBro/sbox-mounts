@@ -13,6 +13,43 @@ sealed partial class PdDirector
 	System.Collections.Generic.Dictionary<int, System.Collections.Generic.List<PdLook>> _placedByRoom;
 	readonly System.Collections.Generic.Dictionary<int, int> _shownBrightness = new();
 
+	/// <summary>Muzzle flashes lighting rooms for a moment (lightsTick and roomFlashLighting).</summary>
+	readonly PdRoomFlash _flash = new();
+	readonly System.Collections.Generic.HashSet<int> _flashShown = new();
+	const int GunFlash = 64, GunFlashLimit = 80, QuarterTicks = 4;
+
+	/// <summary>Each tick: the player's gun flash lights their room and those its light reaches; every flash fades.</summary>
+	void TickFlash()
+	{
+		_flash.Tick( QuarterTicks );
+		if ( _rooms is null || _spill is null ) return;
+		bool firing = false;
+		foreach ( var gun in Scene.GetAllComponents<PdGunModel>() ) if ( gun.FlashShowing ) { firing = true; break; }
+		if ( firing && _drawnRooms is not null && Scene.GetAllComponents<PlayerController>() is var players )
+		{
+			foreach ( var player in players )
+			{
+				var p = (player.WorldPosition + Vector3.Up * 40) / ModelBuilding.Inches;
+				var at = _rooms.RoomsAt( p.y, p.z, p.x, _rooms.Portals );
+				if ( at.Count > 0 ) _flash.Flash( at[0], GunFlash, GunFlashLimit, _drawnRooms.Keys, _spill.Weight );
+				break;
+			}
+		}
+
+		// Show what changed: rooms lit now, and rooms whose flash has just gone.
+		var now = new System.Collections.Generic.HashSet<int>( _flash.Rooms );
+		foreach ( int room in now ) SetFlash( room, _flash.At( room ) );
+		foreach ( int room in _flashShown ) if ( !now.Contains( room ) ) SetFlash( room, 0 );
+		_flashShown.Clear();
+		_flashShown.UnionWith( now );
+	}
+
+	void SetFlash( int room, int value )
+	{
+		if ( _drawnRooms is not null && _drawnRooms.TryGetValue( room, out var drawn ) && drawn.IsValid() && drawn.GetComponent<ModelRenderer>() is { } r )
+			r.Attributes.Set( "PdFlash", value / 255f );
+	}
+
 	/// <summary>A room's own light level: dark with its lights off, otherwise as far up as its scripts set it.</summary>
 	static float Brightness( PdRoomLight light ) => light.Off ? 0.08f : light.Fraction;
 
@@ -89,6 +126,8 @@ sealed partial class PdDirector
 	/// <summary>roomsTickLighting's light operations, then chraction's dark-room check for each living guard.</summary>
 	void TickLights()
 	{
+		if ( _drawnRooms is null || _spill is null ) DrawLights();
+		TickFlash();
 		if ( _lights.Count == 0 ) return;
 		foreach ( var light in _lights.Values ) light.Tick();
 		DrawLights();

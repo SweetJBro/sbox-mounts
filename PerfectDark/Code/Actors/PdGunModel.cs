@@ -73,6 +73,9 @@ public sealed class PdGunModel : BaseWeaponModel
 	TimeSince _started;
 	string _hands = "";
 	int _bullets, _flash = -1;
+
+	/// <summary>Whether one of its muzzle flashes is showing (the hand's flashon), which lights the room around the player.</summary>
+	public bool FlashShowing => _flash >= 0;
 	TimeSince _flashed, _sinceShot;
 
 	/// <summary>A pause this long ends a burst, and the flashes start again from the first (the game counts bullets per trigger pull).</summary>
