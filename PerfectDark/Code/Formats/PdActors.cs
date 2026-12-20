@@ -7,10 +7,47 @@ namespace PerfectDark.Formats;
 /// <summary>What the game's own table says about a gun that shoots bullets.</summary>
 public sealed class PdWeapon
 {
+	public const int Shotgun = 0x13;     // WEAPON_SHOTGUN
+
+	/// <summary>
+	/// The width in degrees of the cone a gun's shots fall in. The game moves the aim by up to a
+	/// quarter of the spread in degrees either way, whatever the field of view
+	/// (bgunCalculatePlayerShotSpread), so the cone is half the spread wide.
+	/// </summary>
+	public static float ConeDegrees( float spread ) => float.IsFinite( spread ) && spread > 0 ? spread / 2 : 0;
+
+	/// <summary>Shots a pull of the trigger makes: six for the shotgun, one for any other gun (handTickAttack).</summary>
+	public static int PelletsOf( int number ) => number == Shotgun ? 6 : 1;
+
+	/// <summary>The spread figure of the gun's first function.</summary>
+	public float Spread;
+
+	/// <summary>
+	/// How long after a single shot the next can come, in seconds (bgun0f09aba4). The hand kicks for
+	/// kickOut + kickBack ticks; with the trigger held it fires again once recovery ticks more have
+	/// passed. A fresh press may come once the kick is done if cutOver is not negative, or sooner on
+	/// guns that cut the kick short: pressed cutAfter ticks in, it eases out over cutOver more.
+	/// </summary>
+	public static (float Held, float Tapped) ShotTimes( int kickOut, int kickBack, int cutAfter, int cutOver, int recovery )
+	{
+		int kick = Math.Max( 0, kickOut + kickBack );
+		int held = kick + Math.Max( 0, recovery );
+		int tapped = held;
+		if ( cutOver >= 0 )
+		{
+			tapped = kick;
+			if ( cutAfter > 0 && cutAfter + cutOver < kick ) tapped = cutAfter + cutOver;
+		}
+		return (held / 60f, tapped / 60f);
+	}
+
 	/// <summary>The file holding the model you see in your hand.</summary>
 	public int ViewFile;
 
 	public bool Automatic;
+
+	/// <summary>For a gun that fires one shot a press: how soon a fresh press may fire again, in seconds.</summary>
+	public float TapDelay;
 
 	/// <summary>In the game's own units, where an ordinary pistol is 1.</summary>
 	public float Damage;
@@ -152,9 +189,11 @@ public static class PdWeaponTable
 				Record = o,
 				Automatic = type == ShootsOn,
 				Damage = float.IsFinite( damage ) && damage > 0 ? damage : 1,
+				Spread = Float( data, f + 0x20 ),
 				Sound = Be.U16( data, f + 0x3a ),
 				ViewX = Float( data, o + 0x2c ), ViewY = Float( data, o + 0x30 ), ViewZ = Float( data, o + 0x34 ),
-				Delay = perMinute >= 30 && perMinute <= 6000 ? 60 / perMinute : recovery > 0 && recovery < 128 ? recovery / 60f : 0.25f,
+				Delay = perMinute >= 30 && perMinute <= 6000 ? 60 / perMinute : PdWeapon.ShotTimes( (sbyte)data[f + 0x24], (sbyte)data[f + 0x25], (sbyte)data[f + 0x26], (sbyte)data[f + 0x27], (sbyte)data[f + 0x18] ).Held,
+				TapDelay = PdWeapon.ShotTimes( (sbyte)data[f + 0x24], (sbyte)data[f + 0x25], (sbyte)data[f + 0x26], (sbyte)data[f + 0x27], (sbyte)data[f + 0x18] ).Tapped,
 				RecoilDistance = Float( data, f + 0x28 ), RecoilAngle = Float( data, f + 0x2c ),
 				RecoilOutTicks = (sbyte)data[f + 0x24], RecoilBackTicks = (sbyte)data[f + 0x25],
 				Flashes = (Be.U32( data, f + 0x10 ) & NoMuzzleFlash) == 0,
@@ -266,7 +305,7 @@ public static class PdWeaponTable
 			gun.SecondAutomatic = type == ShootsOn;
 			gun.SecondDamage = float.IsFinite( damage ) && damage > 0 ? damage : 1;
 			gun.SecondSound = Be.U16( data, f + 0x3a );
-			gun.SecondDelay = perMinute >= 30 && perMinute <= 6000 ? 60 / perMinute : recovery > 0 && recovery < 128 ? recovery / 60f : 0.25f;
+			gun.SecondDelay = perMinute >= 30 && perMinute <= 6000 ? 60 / perMinute : PdWeapon.ShotTimes( (sbyte)data[f + 0x24], (sbyte)data[f + 0x25], (sbyte)data[f + 0x26], (sbyte)data[f + 0x27], (sbyte)data[f + 0x18] ).Held;
 		}
 		else if ( type == Swings )
 		{

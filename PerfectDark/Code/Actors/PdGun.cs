@@ -44,6 +44,16 @@ public sealed class PdGun : BaseCombatWeapon
 	[Property] public Vector3 ViewOffset { get; set; }
 
 	/// <summary>How far back the gun jumps on a shot, and how many degrees its muzzle rises.</summary>
+	/// <summary>How soon a fresh press of the trigger may fire again; negative for an automatic, which only fires at its rate.</summary>
+	[Property] public float TapDelay { get; set; } = -1;
+
+	protected override void OnControl()
+	{
+		// A fresh press of a single-shot gun may come before a held trigger would fire again.
+		if ( TapDelay >= 0 && Input.Pressed( "attack1" ) && TimeSinceShoot >= TapDelay && NextPrimaryFire > 0 ) SetNextPrimaryFire( 0 );
+		base.OnControl();
+	}
+
 	[Property] public float KickBack { get; set; }
 	[Property] public float KickUp { get; set; }
 

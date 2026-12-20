@@ -124,8 +124,11 @@ internal sealed class GunPrefab( PdWeapon weapon, string title, int worldFile, s
 		gun.UsesAmmo = false;
 		gun.UsesClips = false;
 		gun.DeployTime = 0.2f;
-		gun.PrimaryAutomatic = weapon.Automatic;
+		// Held, every gun fires again: an automatic at its rate, a single-shot gun once its kick and
+		// recovery are over (bondgun.c). A single-shot gun pressed afresh may fire sooner.
+		gun.PrimaryAutomatic = true;
 		gun.PrimaryDelay = System.Math.Clamp( weapon.Delay, 0.03f, 2 );
+		gun.TapDelay = weapon.Automatic ? -1 : System.Math.Clamp( weapon.TapDelay, 0.03f, 2 );
 		gun.AttackSound = sound;
 		gun.HoldType = model is not null && model.Bounds.Size.Length > 22 ? WeaponHolds.Rifle : WeaponHolds.Pistol;
 
@@ -141,7 +144,11 @@ internal sealed class GunPrefab( PdWeapon weapon, string title, int worldFile, s
 
 		var shots = gun.Ballistics;
 		shots.Damage = Damage( weapon.Damage );
-		shots.Pellets = 1;
+		shots.Pellets = PdWeapon.PelletsOf( weapon.Number );
+		// The game's own cone, with no bloom: its spread does not grow as you keep firing.
+		float cone = PdWeapon.ConeDegrees( weapon.Spread );
+		shots.SpreadBase = new Vector2( cone, cone );
+		shots.SpreadGrowth = 0;
 		gun.Ballistics = shots;
 	}
 
