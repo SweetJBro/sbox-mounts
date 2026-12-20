@@ -164,6 +164,12 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 				drawn++;
 			}
 			if ( drawn == 0 ) world.AddComponent<ModelRenderer>().Model = model;     // nothing apart: drawn whole, as before
+			else if ( level.Portals.Count > 0 )
+			{
+				var view = world.AddComponent<PdRoomView>();
+				view.Portals = level.Portals;
+				view.Level = level;
+			}
 		}
 
 		var ambient = new GameObject( true, "ambient" ) { Parent = world };

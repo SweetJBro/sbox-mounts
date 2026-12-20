@@ -44,6 +44,9 @@ public sealed class PdLevel
 	/// <summary>Each room's extent by its number: lowest and highest along x, y and z.</summary>
 	public System.Collections.Generic.Dictionary<int, float[]> RoomBoxes = new();
 
+	/// <summary>The openings between rooms, which light passes through (struct bgportal).</summary>
+	public List<PdPortal> Portals = new();
+
 	/// <summary>Each room's light range by its number (struct bgroom's br_light_min and br_light_max).</summary>
 	public System.Collections.Generic.Dictionary<int, (int Min, int Max)> RoomLights = new();
 
@@ -62,6 +65,46 @@ public sealed class PdLevel
 			if ( size < bestSize ) (best, bestSize) = (number, size);
 		}
 		return best;
+	}
+
+	/// <summary>
+	/// The rooms a point is in, as the game finds them (bgFindRoomsByPos): those whose extent holds
+	/// it; failing that, those it is above; rooms with openings to others first, then those
+	/// without; and failing all that, the nearest room.
+	/// </summary>
+	public List<int> RoomsAt( float x, float y, float z, IReadOnlyList<PdPortal> portals )
+	{
+		var open = new HashSet<int>();
+		foreach ( var p in portals ) { open.Add( p.Room1 ); open.Add( p.Room2 ); }
+
+		foreach ( bool withOpenings in new[] { true, false } )
+		{
+			List<int> inside = new(), above = new();
+			foreach ( var (number, b) in RoomBoxes )
+			{
+				if ( open.Contains( number ) != withOpenings ) continue;
+				if ( x < b[0] || x > b[1] || z < b[4] || z > b[5] || y < b[2] ) continue;
+				(y <= b[3] ? inside : above).Add( number );
+			}
+			if ( inside.Count > 0 ) return inside;
+			if ( above.Count > 0 ) return above;
+		}
+
+		int nearest = -1;
+		float best = float.MaxValue;
+		var point = new[] { x, y, z };
+		foreach ( var (number, b) in RoomBoxes )
+		{
+			float d = 0;
+			for ( int k = 0; k < 3; k++ )
+			{
+				float under = b[k * 2] - point[k], over = point[k] - b[k * 2 + 1];
+				float gap = System.Math.Max( 0, System.Math.Max( under, over ) );
+				d += gap * gap;
+			}
+			if ( d < best ) (best, nearest) = (d, number);
+		}
+		return nearest < 0 ? new List<int>() : new List<int> { nearest };
 	}
 
 	/// <summary>Is this point inside that room's extent?</summary>
@@ -104,6 +147,7 @@ public static class PdLevelReader
 		if ( table < 0x18 || table + RoomRow * 2 > primary.Length ) throw new InvalidDataException( "level has no room table" );
 
 		var level = new PdLevel();
+		try { level.Portals = PdPortals.Read( primary ); } catch ( IndexOutOfRangeException ) { }
 		var origin = new PdJoint { Part = -1 };
 		level.Geometry.Joints.Add( origin );
 

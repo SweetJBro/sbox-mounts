@@ -39,7 +39,16 @@ public struct PerfectDark : ISurface
 	public void Evaluate( SurfaceInput<Varyings> i, inout SurfaceOutput o )
 	{
 		float4 texel = i.Sample( Color, i.Uv + Scroll );
-		o.Albedo = texel.rgb * i.Varyings.Color.rgb * i.VertexTint.rgb;
+		// A room's brightness caps its vertex colours, as the game shades a room (roomGetSettled-
+		// RegionalBrightness and the colour pass after it): no channel above it, hue kept. A tint's
+		// own colour is carried on top, so a white tint changes nothing.
+		float3 shade = i.Varyings.Color.rgb;
+		float most = max( shade.r, max( shade.g, shade.b ) );
+		float cap = max( i.VertexTint.r, max( i.VertexTint.g, i.VertexTint.b ) );
+		float capLinear = SrgbGammaToLinear( float3( cap, cap, cap ) ).r;     // the vertex colours are already linear
+		if ( most > capLinear ) shade *= capLinear / most;
+		float3 hue = cap > 0.0001 ? i.VertexTint.rgb / cap : float3( 0, 0, 0 );
+		o.Albedo = texel.rgb * shade * hue;
 		if ( SkyMix.a > 0 ) o.Albedo = lerp( SrgbGammaToLinear( SkyMix.rgb ), i.Varyings.Color.rgb, texel.r );
 		o.Albedo = lerp( o.Albedo, SrgbGammaToLinear( Shade.rgb ), Shade.a );
 		o.Opacity = texel.a * i.VertexTint.a;

@@ -13,20 +13,27 @@ sealed partial class PdDirector
 	System.Collections.Generic.Dictionary<int, System.Collections.Generic.List<PdLook>> _placedByRoom;
 	readonly System.Collections.Generic.Dictionary<int, int> _shownBrightness = new();
 
-	/// <summary>
-	/// How bright a room is drawn against how it was built. The game's drawn brightness also takes
-	/// in light from neighbouring rooms, which the mount does not read, so this goes by the room's
-	/// own light level alone: dark with its lights off, otherwise as far up as its scripts set it.
-	/// </summary>
+	/// <summary>A room's own light level: dark with its lights off, otherwise as far up as its scripts set it.</summary>
 	static float Brightness( PdRoomLight light ) => light.Off ? 0.08f : light.Fraction;
+
+	/// <summary>How much of each room's light reaches its neighbours, worked out from the portals as the level starts.</summary>
+	PdRoomSpill _spill;
+	readonly System.Collections.Generic.HashSet<int> _litRooms = new();
+
+	/// <summary>A room's own settled brightness, 0 to 255.</summary>
+	int Local( int room ) => _lights.TryGetValue( room, out var light )
+		? (int)System.Math.Clamp( Brightness( light ) * LevelLoader.FullBrightness, 0, LevelLoader.FullBrightness )
+		: LevelLoader.FullBrightness;
+
+	/// <summary>What a room is drawn at: its own light and its neighbours', through the portals between them.</summary>
+	int Regional( int room ) => _spill is null ? Local( room ) : _spill.Regional( room, Local );
 
 	/// <summary>The settled brightness, 0 to 255, that shades whatever stands at a place: full unless a script has changed its room's lights.</summary>
 	internal int BrightnessAt( Vector3 place )
 	{
 		if ( _lights.Count == 0 || _rooms is null ) return LevelLoader.FullBrightness;
-		return _lights.TryGetValue( RoomOf( place ), out var light )
-			? (int)System.Math.Clamp( Brightness( light ) * LevelLoader.FullBrightness, 0, LevelLoader.FullBrightness )
-			: LevelLoader.FullBrightness;
+		int room = RoomOf( place );
+		return room < 0 ? LevelLoader.FullBrightness : Regional( room );
 	}
 
 	void DrawLights()
@@ -43,12 +50,22 @@ sealed partial class PdDirector
 				list.Add( look );
 			}
 		}
-		foreach ( var (number, light) in _lights )
+		if ( _spill is null && _rooms is not null && _rooms.Portals.Count > 0 )
 		{
-			float brightness = Brightness( light );
-			int settled = (int)System.Math.Clamp( brightness * LevelLoader.FullBrightness, 0, LevelLoader.FullBrightness );
+			_spill = PdRoomSpill.Build( _rooms.RoomCount + 1, _rooms.RoomBoxes, _rooms.RoomLights, _rooms.Portals );
+			// Every room a scripted light can reach, its own and its neighbours'.
+			foreach ( int lit in _lights.Keys ) _litRooms.Add( lit );
+			for ( int r = 1; r <= _rooms.RoomCount; r++ )
+				foreach ( int lit in _lights.Keys ) if ( _spill.Weight( r, lit ) > 0 ) _litRooms.Add( r );
+		}
+		if ( _spill is null ) foreach ( int lit in _lights.Keys ) _litRooms.Add( lit );
+
+		foreach ( int number in _litRooms )
+		{
+			int settled = Regional( number );
 			if ( _shownBrightness.TryGetValue( number, out int shown ) && shown == settled ) continue;
 			_shownBrightness[number] = settled;
+			float brightness = settled / (float)LevelLoader.FullBrightness;
 			if ( _drawnRooms.TryGetValue( number, out var room ) && room.IsValid() ) room.SetBrightness( brightness );
 			if ( _placedByRoom.TryGetValue( number, out var placed ) )
 				foreach ( var look in placed ) if ( look.IsValid() ) look.Relight( settled );
