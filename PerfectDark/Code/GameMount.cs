@@ -80,6 +80,9 @@ public sealed class GameMount : BaseGameMount
 	internal static string PlainName( string name ) => (name.EndsWith( 'Z' ) ? name[1..^1] : name[1..]).ToLowerInvariant();
 
 	/// <summary>The mounted path of the model made from a file, or null if the file is not a model.</summary>
+	/// <summary>A prop's model as the game draws a flipped door: its other faces showing.</summary>
+	internal string FlippedModelPath( int file ) => ModelPath( file ) is { } path && path.Contains( "/models/props/" ) ? path.Replace( ".vmdl", "_flipped.vmdl" ) : null;
+
 	internal string ModelPath( int file ) => _modelPaths.TryGetValue( file, out string path ) ? $"mount://{Ident}/{path}" : null;
 
 	/// <summary>A model file's own box, which placing it in a level needs. Null if it has none.</summary>
@@ -193,6 +196,8 @@ public sealed class GameMount : BaseGameMount
 					break;
 				case 'P':
 					(path, loader) = ($"models/props/{plain}.vmdl", new ModelLoader( i, PdModelTable.ScaleOfFile( ModelTable, i, BodyScale ), true ));
+					// The same prop drawn with front faces culled, as the game draws flipped doors.
+					context.Add( ResourceType.Model, $"models/props/{plain}_flipped.vmdl", new ModelLoader( i, PdModelTable.ScaleOfFile( ModelTable, i, BodyScale ), true, inside: true ) );
 					break;
 				default:
 					continue;

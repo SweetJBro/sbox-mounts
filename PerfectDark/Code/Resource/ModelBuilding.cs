@@ -36,7 +36,7 @@ internal static class ModelBuilding
 	public static string PartMaterial( int part ) => $"part{part:x2}_";
 
 	/// <summary>Meshes for a model's parts, with each vertex tied to its joint.</summary>
-	public static List<Mesh> Meshes( GameMount host, string path, PdModel model, float scale, bool includeOptional, List<Vector3> allPoints = null, HashSet<int> hidden = null, HashSet<int> separate = null, bool level = false )
+	public static List<Mesh> Meshes( GameMount host, string path, PdModel model, float scale, bool includeOptional, List<Vector3> allPoints = null, HashSet<int> hidden = null, HashSet<int> separate = null, bool level = false, bool inside = false )
 	{
 		// With a list of parts to hide, everything else shows; without one, switchable parts go by the flag.
 		var parts = model.Meshes.Where( m => m.Indices.Count > 0
@@ -107,6 +107,14 @@ internal static class ModelBuilding
 			}
 
 			var indices = part.Indices;
+
+			// Drawn with front faces culled (a flipped door), a model shows its other sides: the
+			// same triangles wound the other way, lit from the other side.
+			if ( inside && !part.TwoSided )
+			{
+				indices = PdWinding.Reversed( indices );
+				for ( int i = 0; i < vertices.Length; i++ ) vertices[i].Normal = -vertices[i].Normal;
+			}
 
 			// With back-face culling switched off both faces show: the back is a second copy of the
 			// vertices facing the other way, wound the other way round.

@@ -541,6 +541,9 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 
 			var shown = go.AddComponent<ModelRenderer>();
 			shown.Model = model;
+			// The game draws a flipped door with its front faces culled (objRender, DOORFLAG_FLIP).
+			if ( placed.Opens is { Flip: true } && Host.FlippedModelPath( file ) is { } flippedPath && Model.Load( flippedPath ) is { IsError: false } flipped )
+				shown.Model = flipped;
 			var look = go.AddComponent<PdLook>();
 			look.Shade = new Vector4( shade.R, shade.G, shade.B, shade.A ) / 255f;
 			(look.FloorColour, look.ObjectFlags, look.Room) = (under?.Colour ?? 0x0fff, placed.Flags, pad.Room);

@@ -3,7 +3,7 @@ using PerfectDark.Formats;
 namespace PerfectDark;
 
 /// <summary>A character, gun or prop model file.</summary>
-internal sealed class ModelLoader( int file, float scale, bool includeOptional ) : ResourceLoader<GameMount>
+internal sealed class ModelLoader( int file, float scale, bool includeOptional, bool inside = false ) : ResourceLoader<GameMount>
 {
 	protected override object Load() => Loading.Try( Path, Build );
 
@@ -62,7 +62,7 @@ internal sealed class ModelLoader( int file, float scale, bool includeOptional )
 		}
 
 		var points = new List<Vector3>();
-		var meshes = ModelBuilding.Meshes( Host, Path, model, toInches, includeOptional, points, hidden );
+		var meshes = ModelBuilding.Meshes( Host, Path, model, toInches, includeOptional, points, hidden, inside: inside );
 		if ( meshes.Count == 0 ) return null;
 
 		var builder = Model.Builder.WithName( Path );
