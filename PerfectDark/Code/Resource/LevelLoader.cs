@@ -167,8 +167,7 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 			else if ( level.Portals.Count > 0 )
 			{
 				var view = world.AddComponent<PdRoomView>();
-				view.Portals = level.Portals;
-				view.Level = level;
+				view.GeometryFile = geometryFile;
 			}
 		}
 
