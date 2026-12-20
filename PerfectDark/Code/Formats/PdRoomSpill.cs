@@ -11,6 +11,11 @@ public sealed class PdPortal
 	public float Area;
 	/// <summary>Its corners, in the level's own axes.</summary>
 	public List<(float X, float Y, float Z)> Corners = new();
+
+	/// <summary>The opening's plane (bgBuildTables, bgInitPortal): its normal, and the corners' least and greatest distance along it. Room 1 is on the low side.</summary>
+	public (float X, float Y, float Z) Normal;
+	public float Min, Max;
+	public bool HasPlane;
 }
 
 public static class PdPortals

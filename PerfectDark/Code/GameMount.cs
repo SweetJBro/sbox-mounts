@@ -83,6 +83,11 @@ public sealed class GameMount : BaseGameMount
 	/// <summary>A prop's model as the game draws a flipped door: its other faces showing.</summary>
 	internal string FlippedModelPath( int file ) => ModelPath( file ) is { } path && path.Contains( "/models/props/" ) ? path.Replace( ".vmdl", "_flipped.vmdl" ) : null;
 
+	readonly Dictionary<int, string> _gunPrefabs = new();
+
+	/// <summary>The gun the player can pick up whose world model is this file, or null.</summary>
+	internal string GunPrefabPath( int worldFile ) => _gunPrefabs.TryGetValue( worldFile, out string path ) ? $"mount://{Ident}/{path}" : null;
+
 	internal string ModelPath( int file ) => _modelPaths.TryGetValue( file, out string path ) ? $"mount://{Ident}/{path}" : null;
 
 	/// <summary>A model file's own box, which placing it in a level needs. Null if it has none.</summary>
@@ -290,6 +295,7 @@ public sealed class GameMount : BaseGameMount
 				var loader = new GunPrefab( weapon, name, world, ModelPath( world ) );
 				loader.Tags.Add( "weapon" );
 				context.Add( ResourceType.PrefabFile, $"weapons/{name}.prefab", loader );
+				_gunPrefabs.TryAdd( world, $"weapons/{name}.prefab" );
 				guns++;
 			}
 

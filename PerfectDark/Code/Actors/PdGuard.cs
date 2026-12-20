@@ -151,8 +151,14 @@ public sealed class PdGuard : BaseCombatNpc
 
 	public bool IsDead { get; private set; }
 
+	/// <summary>The gun prefab it lets fall when it dies, if the player could pick up what it carries.</summary>
+	[Property] public string DropsGun { get; set; }
+
 	/// <summary>Who a script has told it to fight, if anyone.</summary>
 	public GameObject Enemy { get; private set; }
+
+	/// <summary>Whether it is in the middle of an attack a script started (the game's attack action), until stopped or told otherwise.</summary>
+	public bool Attacking { get; set; }
 
 	bool _saidFight;
 	string _clip;
@@ -163,12 +169,14 @@ public sealed class PdGuard : BaseCombatNpc
 	/// <summary>Walk, jog or run to a place.</summary>
 	public void GoTo( Vector3 place, float speed )
 	{
+		Attacking = false;     // a new order ends an attack
 		if ( IsDead || !Movement.IsValid() ) return;
 		Movement.MoveTo( place, 12, speed, null );
 	}
 
 	public void Halt()
 	{
+		Attacking = false;     // a new order ends an attack
 		if ( Movement.IsValid() ) Movement.Stop();
 		_clip = null;
 		_route = null;
@@ -195,6 +203,7 @@ public sealed class PdGuard : BaseCombatNpc
 	/// <summary>Walk a round of places, over and over.</summary>
 	public void Patrol( List<Vector3> route )
 	{
+		Attacking = false;     // a new order ends an attack
 		if ( route is null || route.Count == 0 ) return;
 		(_route, _next) = (route, 0);
 		GoTo( _route[0], WalkPace );
@@ -216,6 +225,7 @@ public sealed class PdGuard : BaseCombatNpc
 	/// <summary>Start, or stop, fighting someone. Null stops.</summary>
 	public void Fight( GameObject enemy )
 	{
+		Attacking = enemy.IsValid();
 		if ( Enemy == enemy ) return;
 		Enemy = enemy;
 		if ( enemy.IsValid() ) SetRelationship( enemy, Disposition.Hostile, 10 );
@@ -230,6 +240,7 @@ public sealed class PdGuard : BaseCombatNpc
 	/// <summary>Play one of the body's animations by the game's number for it, for this long.</summary>
 	public void Play( int animation, float seconds, float rate = 1 )
 	{
+		Attacking = false;     // a new order ends an attack
 		(_clip, _clipDone, _clipRate) = ($"anim_{animation:x4}", seconds, rate);
 	}
 
@@ -255,8 +266,19 @@ public sealed class PdGuard : BaseCombatNpc
 	{
 		if ( Person && !IsDead ) Cry();
 		if ( !IsDead ) Died?.Invoke( death.DamageInfo?.Attacker?.Components.GetInAncestorsOrSelf<PlayerController>() is not null );
+		if ( !IsDead ) DropGun();
 		IsDead = true;
 		base.OnDeath( death );
+	}
+
+	/// <summary>Lets the gun in its hand fall where it stands, as one the player can pick up (chrDropItems).</summary>
+	void DropGun()
+	{
+		if ( string.IsNullOrEmpty( DropsGun ) || IsProxy ) return;
+		var at = new Transform( WorldPosition + Vector3.Up * 30 + WorldRotation.Forward * 10, WorldRotation );
+		var dropped = GameObject.Clone( DropsGun, at, null, true, "Dropped gun" );
+		if ( dropped.IsValid() && Body.IsValid() && Body.Gun.IsValid() ) Body.Gun.Enabled = false;
+		DropsGun = null;
 	}
 
 	protected override void OnUpdate()

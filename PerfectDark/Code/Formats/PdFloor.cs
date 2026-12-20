@@ -150,6 +150,25 @@ public sealed class PdFloor
 		return best is null ? null : new Ground( bestY, false ) { Colour = colour };
 	}
 
+	/// <summary>
+	/// The room of the highest floor at or below the point, straight down, among the rooms given;
+	/// -1 if none of them has a floor there (cdFindFloorRoomAtPos).
+	/// </summary>
+	public int RoomBelow( float x, float y, float z, ICollection<int> rooms )
+	{
+		int found = -1;
+		float bestY = 0;
+		if ( _cells.TryGetValue( (Index( x ), Index( z )), out var list ) )
+			foreach ( var tile in list )
+			{
+				if ( !rooms.Contains( tile.Room ) ) continue;
+				if ( x < tile.MinX || x > tile.MaxX || z < tile.MinZ || z > tile.MaxZ || y < tile.MinY ) continue;
+				if ( !Inside( tile, x, z ) || HeightAt( tile, x, z ) is not float h || h > y ) continue;
+				if ( found < 0 || h > bestY ) (found, bestY) = (tile.Room, h);
+			}
+		return found;
+	}
+
 	static int Index( float v ) => (int)MathF.Floor( v / Cell );
 
 	/// <summary>cdIs2dPointInIntTile: on the same side of every edge, seen from above.</summary>

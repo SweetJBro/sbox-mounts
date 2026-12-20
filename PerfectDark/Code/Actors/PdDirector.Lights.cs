@@ -30,7 +30,7 @@ sealed partial class PdDirector
 			foreach ( var player in players )
 			{
 				var p = (player.WorldPosition + Vector3.Up * 40) / ModelBuilding.Inches;
-				var at = _rooms.RoomsAt( p.y, p.z, p.x, _rooms.Portals );
+				var at = _rooms.RoomsAt( p.y, p.z, p.x, _rooms.Portals, PdShaded.Floor );
 				if ( at.Count > 0 ) _flash.Flash( at[0], GunFlash, GunFlashLimit, _drawnRooms.Keys, _spill.Weight );
 				break;
 			}

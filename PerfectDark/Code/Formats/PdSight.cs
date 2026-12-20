@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace PerfectDark.Formats;
 
@@ -60,6 +61,42 @@ public static class PdSight
 
 	/// <summary>Whether a character sees another hurt or killed from this far (under 2000 units, chraction.c).</summary>
 	public static bool InWitnessRange( float dx, float dy, float dz ) => dx * dx + dy * dy + dz * dz < 4000000;
+
+	/// <summary>A character as the search for an enemy sees it: its number, team bits and place in the game's axes (y up).</summary>
+	public readonly record struct Someone( int Number, int Team, float X, float Y, float Z, bool Alive, bool Hidden );
+
+	/// <summary>
+	/// Whether a character counts as stopped (chrIsStopped): standing, or on patrol, and not in the
+	/// middle of an attack, a scripted animation, or a trip somewhere.
+	/// </summary>
+	public static bool Stopped( bool attacking, bool moving, bool patrolling, bool playing )
+		=> !attacking && !playing && (patrolling || !moving);
+
+	/// <summary>The team bit of onlookers, who are no one's enemy.</summary>
+	public const int NonCombat = 0x80;
+
+	/// <summary>
+	/// The nearest living character on no team of mine, nearer than range, that is not hidden and
+	/// not an onlooker (aiDetectEnemy, aiDetectEnemyOnSameFloor). With a height, only those within
+	/// it up or down count; with a sight test, only those it passes. -1 when there is none.
+	/// </summary>
+	public static int NearestEnemy( Someone me, IEnumerable<Someone> all, float range, float? height, Func<Someone, bool> seen )
+	{
+		int best = -1;
+		float nearest = float.MaxValue;
+		foreach ( var other in all )
+		{
+			if ( other.Number == me.Number || !other.Alive || other.Hidden || other.Team == NonCombat || (other.Team & me.Team) != 0 ) continue;
+			if ( height is { } h && Math.Abs( me.Y - other.Y ) >= h ) continue;
+			float dx = other.X - me.X, dy = other.Y - me.Y, dz = other.Z - me.Z;
+			float d = MathF.Sqrt( dx * dx + dy * dy + dz * dz );
+			if ( d >= range || d >= nearest || d == 0 ) continue;
+			if ( seen is not null && !seen( other ) ) continue;
+			nearest = d;
+			best = other.Number;
+		}
+		return best;
+	}
 }
 
 /// <summary>What the player picks up by walking to it, and from how near (objTestForPickup, propobj.c).</summary>
@@ -105,4 +142,5 @@ public static class PdKeys
 		if ( flip ) side = -side;
 		return side >= 0;
 	}
+
 }

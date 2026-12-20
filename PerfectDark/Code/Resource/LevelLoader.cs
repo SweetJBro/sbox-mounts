@@ -3,7 +3,7 @@ using PerfectDark.Formats;
 namespace PerfectDark;
 
 /// <summary>One of the game's levels and the files it is built from.</summary>
-internal readonly record struct Stage( string Name, string Title, string Geometry, string Setup )
+internal readonly record struct Stage( string Name, string Title, string Geometry, string Setup, int Backdrop = -1 )
 {
 	/// <summary>
 	/// The game's own list pairs each level with a geometry file and a setup file; several missions
@@ -11,26 +11,26 @@ internal readonly record struct Stage( string Name, string Title, string Geometr
 	/// </summary>
 	public static readonly Stage[] All =
 	{
-		new( "defection", "dataDyne Central: Defection", "ame", "ame" ),
+		new( "defection", "dataDyne Central: Defection", "ame", "ame", 0x01 ),
 		new( "investigation", "dataDyne Research: Investigation", "ear", "ear" ),
-		new( "extraction", "dataDyne Central: Extraction", "ame", "ark" ),
+		new( "extraction", "dataDyne Central: Extraction", "ame", "ark", 0x01 ),
 		new( "villa", "Carrington Villa: Hostage One", "eld", "eld" ),
 		new( "chicago", "Chicago: Stealth", "pete", "pete" ),
 		new( "g5building", "G5 Building: Reconnaissance", "depo", "depo" ),
-		new( "infiltration", "Area 51: Infiltration", "lue", "lue" ),
-		new( "rescue", "Area 51: Rescue", "lue", "lip" ),
-		new( "escape", "Area 51: Escape", "lue", "tra" ),
+		new( "infiltration", "Area 51: Infiltration", "lue", "lue", 0x0f ),
+		new( "rescue", "Area 51: Rescue", "lue", "lip", 0x0f ),
+		new( "escape", "Area 51: Escape", "lue", "tra", 0x0f ),
 		new( "airbase", "Air Base: Espionage", "cave", "cave" ),
 		new( "airforceone", "Air Force One: Antiterrorism", "rit", "rit" ),
 		new( "crashsite", "Crash Site: Confrontation", "azt", "azt" ),
 		new( "pelagic", "Pelagic II: Exploration", "dam", "dam" ),
 		new( "deepsea", "Deep Sea: Nullify Threat", "pam", "pam" ),
 		new( "defense", "Carrington Institute: Defense", "dish", "imp" ),
-		new( "attackship", "Attack Ship: Covert Assault", "lee", "lee" ),
-		new( "skedarruins", "Skedar Ruins: Battle Shrine", "sho", "sho" ),
-		new( "mbr", "Mr. Blonde's Revenge", "ame", "wax" ),
-		new( "maiansos", "Maian SOS", "lue", "sev" ),
-		new( "war", "WAR!", "sho", "stat" ),
+		new( "attackship", "Attack Ship: Covert Assault", "lee", "lee", 0x71 ),
+		new( "skedarruins", "Skedar Ruins: Battle Shrine", "sho", "sho", 0x02 ),
+		new( "mbr", "Mr. Blonde's Revenge", "ame", "wax", 0x01 ),
+		new( "maiansos", "Maian SOS", "lue", "sev", 0x0f ),
+		new( "war", "WAR!", "sho", "stat", 0x02 ),
 		new( "duel", "The Duel", "dish", "ate" ),
 		new( "citraining", "Carrington Institute", "dish", "dish" ),
 		new( "mp_skedar", "Multiplayer: Skedar", "oat", "oat" ),
@@ -168,6 +168,8 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 			{
 				var view = world.AddComponent<PdRoomView>();
 				view.GeometryFile = geometryFile;
+				view.TilesFile = Host.Rom.FindFile( $"bgdata/bg_{stage.Geometry}_tilesZ" );
+				view.Backdrop = stage.Backdrop;
 			}
 		}
 
@@ -413,6 +415,8 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 				var held = new GameObject( go, true, "Gun" ).AddComponent<ModelRenderer>();
 				held.Model = gunModel;
 				guard.Body.Gun = held;
+				// Dropped where the guard dies, as the gun the player can pick up (chrDropItems).
+				guard.DropsGun = Host.GunPrefabPath( table[row].File );
 
 				// Its flash when the guard fires it, at the points the gun's own model gives.
 				try

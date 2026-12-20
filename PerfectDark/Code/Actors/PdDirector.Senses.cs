@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using PerfectDark.Formats;
 
 namespace PerfectDark;
@@ -121,6 +122,30 @@ public sealed partial class PdDirector
 		foreach ( var (number, g) in _guards )
 			if ( g == guard ) return _machine.Actors.TryGetValue( number, out var actor ) && Friends( player, actor );
 		return false;
+	}
+
+	/// <summary>The character a search for an enemy settles on (aiDetectEnemy, aiDetectEnemyOnSameFloor): -1 for none.</summary>
+	int NearestEnemy( PdActor self, float range, float? height, bool needSight )
+	{
+		if ( _machine is null || !Place( self, out var at ) ) return -1;
+		static PdSight.Someone As( PdActor actor, Vector3 p, bool alive )
+			=> new( actor.Number, actor.Team, p.y / ModelBuilding.Inches, p.z / ModelBuilding.Inches, p.x / ModelBuilding.Inches, alive, (actor.ChrFlags & 0x400) != 0 );
+		var all = new List<PdSight.Someone>();
+		var bodies = new Dictionary<int, GameObject>();
+		foreach ( var (number, guard) in _guards )
+		{
+			if ( !guard.IsValid() || !guard.GameObject.Enabled || !_machine.Actors.TryGetValue( number, out var actor ) ) continue;
+			all.Add( As( actor, guard.WorldPosition, !guard.IsDead ) );
+			bodies[number] = guard.GameObject;
+		}
+		if ( _player is not null && Place( _player, out var playerAt ) )
+		{
+			all.Add( As( _player, playerAt, true ) );
+			bodies[_player.Number] = Body( _player );
+		}
+		var me = As( self, at, true );
+		var eyes = Body( self );
+		return PdSight.NearestEnemy( me, all, range, height, needSight ? o => CanSee( eyes, bodies[o.Number] ) : null );
 	}
 
 	bool Friends( PdActor a, PdActor b ) => a is not null && b is not null && (a.Team & b.Team) != 0;

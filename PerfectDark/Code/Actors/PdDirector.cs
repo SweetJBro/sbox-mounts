@@ -673,7 +673,7 @@ public sealed partial class PdDirector : Component, IPdWorld
 				return PdOutcome.True;
 			}
 			case 0x0009: me?.Halt(); me?.Fight( null ); return PdOutcome.Done;
-			case 0x0032: return If( me is null || (!me.IsMoving && !me.IsPlaying) );
+			case 0x0032: return If( me is null || PdSight.Stopped( me.Attacking, me.IsMoving, me.IsPatrolling, me.IsPlaying ) );
 			case 0x000C: return If( me is not null && me.IsPlaying );     // "idle" is the game's name for playing a scripted animation
 			case 0x000B:
 			{
@@ -752,8 +752,18 @@ public sealed partial class PdDirector : Component, IPdWorld
 
 			case 0x0128:
 			{
-				if ( !Place( self, out var mine ) || !Place( _player, out var theirs ) || mine.Distance( theirs ) > Units( a[0] * Tens ) || !CanSee( Body( self ), Body( _player ) ) ) return PdOutcome.False;
-				self.Target = _player.Number;
+				// The nearest enemy, of whatever side, in range and in sight.
+				int found = NearestEnemy( self, a[0] * Tens, null, true );
+				if ( found < 0 ) return PdOutcome.False;
+				self.Target = found;
+				return PdOutcome.True;
+			}
+			case 0x0127:
+			{
+				// The nearest enemy within 200 up or down, in the character's scan distance (1500 when unset).
+				int found = NearestEnemy( self, 1500, 200, false );
+				if ( found < 0 ) return PdOutcome.False;
+				self.Target = found;
 				return PdOutcome.True;
 			}
 		}

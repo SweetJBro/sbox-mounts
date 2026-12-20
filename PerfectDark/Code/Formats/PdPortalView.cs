@@ -4,18 +4,32 @@ using System.Collections.Generic;
 namespace PerfectDark.Formats;
 
 /// <summary>
-/// Which rooms the camera can see, as the game decides what to draw: from the room the camera is
-/// in, through each opening that shows on screen, with the view narrowed to that opening's
-/// outline for whatever lies past it. A room under or inside another is not drawn unless an
-/// opening shows it.
+/// Which rooms the camera can see, and through which part of the screen, as the game decides what
+/// to draw (bgTickPortals and the walk it makes, bgConsumeSnakeItem): from the room the camera is
+/// in, out through each opening that shows on screen and that the camera is on this room's side
+/// of, with the view narrowed to that opening's outline for whatever lies past it. Each room keeps
+/// the box of screen it was seen through (bgSetRoomOnscreen), and only that part of it is drawn.
 /// </summary>
 public static class PdPortalView
 {
 	/// <summary>The most openings looked through in one go, so a level with a great many cannot stall a frame.</summary>
 	public const int MostSteps = 20000;
 
-	/// <param name="project">Where a point in the level's axes lands on screen, -1 to 1 each way, or that it is behind the camera.</param>
-	public static HashSet<int> Visible( IReadOnlyList<PdPortal> portals, IEnumerable<int> cameraRooms, Func<(float X, float Y, float Z), (bool Behind, float X, float Y)> project )
+	/// <summary>How near in front of the camera an opening's outline is cut off.</summary>
+	const float Near = 0.01f;
+
+	/// <summary>The rooms seen, and for each the part of the screen (-1 to 1 each way, up positive) it is seen through.</summary>
+	public sealed class Sight
+	{
+		public HashSet<int> Rooms = new();
+		public Dictionary<int, (float X0, float Y0, float X1, float Y1)> Boxes = new();
+	}
+
+	/// <param name="camera">Where the camera is, in the level's axes.</param>
+	/// <param name="backdrop">The stage's always-drawn room, or -1.</param>
+	/// <param name="view">A point in the level's axes in the camera's own: right and up scaled so that
+	/// right / forward and up / forward run -1 to 1 across the screen, and forward.</param>
+	public static Sight Visible( IReadOnlyList<PdPortal> portals, IEnumerable<int> cameraRooms, (float X, float Y, float Z) camera, Func<(float X, float Y, float Z), (float Right, float Up, float Forward)> view, int backdrop = -1 )
 	{
 		var byRoom = new Dictionary<int, List<int>>();
 		for ( int p = 0; p < portals.Count; p++ )
@@ -24,60 +38,138 @@ public static class PdPortalView
 			Add( byRoom, portals[p].Room2, p );
 		}
 
-		// Each opening's outline on screen, worked out once: null when wholly behind.
+		// A room is looked out of again from the second step on only so many times: as many as the
+		// most openings any room has (bgAddToSnake and the limit bgBuildTables keeps).
+		int most = 1;
+		foreach ( var list in byRoom.Values ) most = Math.Max( most, list.Count );
+
+		// Each opening's outline on screen, worked out once: null when wholly behind or too thin.
 		var outline = new (float X0, float Y0, float X1, float Y1)?[portals.Count];
 		var done = new bool[portals.Count];
 		(float, float, float, float)? Outline( int p )
 		{
 			if ( done[p] ) return outline[p];
 			done[p] = true;
-			int behind = 0;
-			float x0 = float.MaxValue, y0 = float.MaxValue, x1 = float.MinValue, y1 = float.MinValue;
-			foreach ( var corner in portals[p].Corners )
-			{
-				var (back, x, y) = project( corner );
-				if ( back ) { behind++; continue; }
-				x0 = Math.Min( x0, x ); y0 = Math.Min( y0, y ); x1 = Math.Max( x1, x ); y1 = Math.Max( y1, y );
-			}
-			if ( portals[p].Corners.Count == 0 || behind == portals[p].Corners.Count ) return outline[p] = null;
-			// Partly behind the camera: it could be anywhere on screen.
-			if ( behind > 0 ) return outline[p] = (float.MinValue, float.MinValue, float.MaxValue, float.MaxValue);
-			return outline[p] = (x0, y0, x1, y1);
+			return outline[p] = Bounds( portals[p].Corners, view );
 		}
 
-		var seen = new HashSet<int>();
-		var reached = new Dictionary<int, (float X0, float Y0, float X1, float Y1)>();
-		var stack = new Stack<(int Room, (float X0, float Y0, float X1, float Y1) View, int Through)>();
+		// Which side of each opening's plane the camera is on: 1 low, 0 high, 2 within (bgConsumeSnakeItem).
+		int Side( PdPortal portal )
+		{
+			if ( !portal.HasPlane ) return 2;
+			float v = portal.Normal.X * camera.X + portal.Normal.Y * camera.Y + portal.Normal.Z * camera.Z;
+			return v < portal.Min ? 1 : v > portal.Max ? 0 : 2;
+		}
+
+		var sight = new Sight();
+		var stack = new Stack<(int Room, (float X0, float Y0, float X1, float Y1) View, int Through, int Depth)>();
+		var times = new Dictionary<int, int>();
 		foreach ( int room in cameraRooms )
 		{
-			seen.Add( room );
-			stack.Push( (room, (-1, -1, 1, 1), -1) );
+			sight.Rooms.Add( room );
+			sight.Boxes[room] = (-1, -1, 1, 1);
+			stack.Push( (room, (-1, -1, 1, 1), -1, 1) );
+		}
+
+		// Some stages have a backdrop room (a skyline, a moon, a planet) the game draws every frame,
+		// whatever the openings, and uncut (the always-drawn room in bgRenderScene).
+		if ( backdrop > 0 )
+		{
+			sight.Rooms.Add( backdrop );
+			sight.Boxes[backdrop] = (-1, -1, 1, 1);
 		}
 
 		int steps = 0;
 		while ( stack.Count > 0 && steps < MostSteps )
 		{
-			var (room, view, through) = stack.Pop();
+			var (room, view2, through, depth) = stack.Pop();
 			if ( !byRoom.TryGetValue( room, out var mine ) ) continue;
 			foreach ( int p in mine )
 			{
 				if ( p == through || ++steps > MostSteps ) continue;
-				if ( Outline( p ) is not { } o ) continue;
-				var narrowed = (Math.Max( view.X0, o.Item1 ), Math.Max( view.Y0, o.Item2 ), Math.Min( view.X1, o.Item3 ), Math.Min( view.Y1, o.Item4 ));
-				if ( narrowed.Item1 > narrowed.Item3 || narrowed.Item2 > narrowed.Item4 ) continue;
-				int next = portals[p].Room1 == room ? portals[p].Room2 : portals[p].Room1;
-				seen.Add( next );
+				var portal = portals[p];
 
+				// Looking out of room 1 needs the camera not past the plane's high side; out of room 2, not past its low side.
+				int side = Side( portal );
+				int next;
+				if ( portal.Room1 == room ) { if ( side == 0 ) continue; next = portal.Room2; }
+				else { if ( side == 1 ) continue; next = portal.Room1; }
+
+				if ( Outline( p ) is not { } o ) continue;
+				var narrowed = (Math.Max( view2.X0, o.Item1 ), Math.Max( view2.Y0, o.Item2 ), Math.Min( view2.X1, o.Item3 ), Math.Min( view2.Y1, o.Item4 ));
+				if ( !(narrowed.Item1 < narrowed.Item3) || !(narrowed.Item2 < narrowed.Item4) ) continue;
+
+				sight.Rooms.Add( next );
+				bool had = sight.Boxes.TryGetValue( next, out var box );
 				// Look on past it only for a part of the screen not already looked through there.
-				if ( reached.TryGetValue( next, out var had ) && had.X0 <= narrowed.Item1 && had.Y0 <= narrowed.Item2 && had.X1 >= narrowed.Item3 && had.Y1 >= narrowed.Item4 ) continue;
-				reached[next] = reached.TryGetValue( next, out had )
-					? (Math.Min( had.X0, narrowed.Item1 ), Math.Min( had.Y0, narrowed.Item2 ), Math.Max( had.X1, narrowed.Item3 ), Math.Max( had.Y1, narrowed.Item4 ))
+				if ( had && box.X0 <= narrowed.Item1 && box.Y0 <= narrowed.Item2 && box.X1 >= narrowed.Item3 && box.Y1 >= narrowed.Item4 ) continue;
+				sight.Boxes[next] = had
+					? (Math.Min( box.X0, narrowed.Item1 ), Math.Min( box.Y0, narrowed.Item2 ), Math.Max( box.X1, narrowed.Item3 ), Math.Max( box.Y1, narrowed.Item4 ))
 					: narrowed;
-				stack.Push( (next, narrowed, p) );
+
+				if ( depth >= 1 )
+				{
+					int t = times.GetValueOrDefault( next ) + 1;
+					times[next] = t;
+					if ( t > most ) continue;
+				}
+				stack.Push( (next, narrowed, p, depth + 1) );
 			}
 		}
-		return seen;
+		return sight;
 	}
+
+	/// <summary>
+	/// An outline's box on screen. Corners behind the camera are cut away at a plane just in front
+	/// of it, so that an opening running back past the camera reaches the screen's edge only on the
+	/// side it really reaches over (portalConvertCoordinates). Null when nothing is in front.
+	/// </summary>
+	static (float, float, float, float)? Bounds( List<(float X, float Y, float Z)> corners, Func<(float X, float Y, float Z), (float Right, float Up, float Forward)> view )
+	{
+		if ( corners is not { Count: > 0 } ) return null;
+		var points = new List<(float R, float U, float F)>( corners.Count );
+		foreach ( var c in corners ) points.Add( view( c ) );
+
+		float x0 = float.MaxValue, y0 = float.MaxValue, x1 = float.MinValue, y1 = float.MinValue;
+		bool any = false;
+		void Take( float r, float u, float f )
+		{
+			float x = r / f, y = u / f;
+			x0 = Math.Min( x0, x ); y0 = Math.Min( y0, y ); x1 = Math.Max( x1, x ); y1 = Math.Max( y1, y );
+			any = true;
+		}
+		for ( int i = 0; i < points.Count; i++ )
+		{
+			var a = points[i];
+			var b = points[(i + 1) % points.Count];
+			bool aIn = a.F >= Near, bIn = b.F >= Near;
+			if ( aIn ) Take( a.R, a.U, a.F );
+			if ( aIn != bIn )
+			{
+				float t = (Near - a.F) / (b.F - a.F);
+				Take( a.R + (b.R - a.R) * t, a.U + (b.U - a.U) * t, Near );
+			}
+		}
+		if ( !any ) return null;
+		// The game widens the box by half a pixel each way (bgGetPortalScreenBbox), so an opening seen
+		// edge-on still shows a sliver; about half a pixel of a 240-line screen here.
+		const float Pad = 1f / 240, Edge = 1000;
+		return (Math.Clamp( x0 - Pad, -Edge, Edge ), Math.Clamp( y0 - Pad, -Edge, Edge ), Math.Clamp( x1 + Pad, -Edge, Edge ), Math.Clamp( y1 + Pad, -Edge, Edge ));
+	}
+
+	/// <summary>
+	/// A screen box as four planes through the camera, each as its normal in the camera's own axes
+	/// (forward, left, up): a point is inside the box when it is on the positive side of all four.
+	/// Tested against the point itself rather than its place on screen, a room is cut along the
+	/// very lines the opening's edges make, whatever shape or field of view the picture has.
+	/// </summary>
+	public static (float F, float L, float U)[] Planes( (float X0, float Y0, float X1, float Y1) box, float tanX, float tanY ) => new[]
+	{
+		(-box.X0 * tanX, -1f, 0f),     // right of the left edge
+		(box.X1 * tanX, 1f, 0f),       // left of the right edge
+		(-box.Y0 * tanY, 0f, 1f),      // above the bottom edge
+		(box.Y1 * tanY, 0f, -1f),      // below the top edge
+	};
 
 	static void Add( Dictionary<int, List<int>> byRoom, int room, int portal )
 	{

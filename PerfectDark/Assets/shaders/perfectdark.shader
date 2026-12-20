@@ -28,6 +28,14 @@ public struct PerfectDark : ISurface
 	/// vertex colour (sky.c's combine: shade and env mixed by the texel). Unset (alpha 0): not used.
 	[Attribute( "PdSkyMix" )] float4 SkyMix = 0;
 
+	/// The part of the screen a room was seen through (bgSetRoomOnscreen and the scissor bgRenderScene
+	/// sets), as four planes through the camera in world space (normal, distance): what is on the
+	/// far side of any of them is not drawn. Unset: all zero, which cuts nothing.
+	[Attribute( "PdClip0" )] float4 Clip0 = 0;
+	[Attribute( "PdClip1" )] float4 Clip1 = 0;
+	[Attribute( "PdClip2" )] float4 Clip2 = 0;
+	[Attribute( "PdClip3" )] float4 Clip3 = 0;
+
 	/// How far a cloud or water plane's texture has moved with the wind.
 	[Attribute( "PdScroll" )] float2 Scroll = 0;
 
@@ -39,6 +47,9 @@ public struct PerfectDark : ISurface
 
 	public void Evaluate( SurfaceInput<Varyings> i, inout SurfaceOutput o )
 	{
+		float4 at = float4( i.Position, 1 );
+		if ( dot( Clip0, at ) < 0 || dot( Clip1, at ) < 0 || dot( Clip2, at ) < 0 || dot( Clip3, at ) < 0 ) discard;
+
 		float4 texel = i.Sample( Color, i.Uv + Scroll );
 		// A room's brightness caps its vertex colours, as the game shades a room (roomGetSettled-
 		// RegionalBrightness and the colour pass after it): no channel above it, hue kept. A tint's
