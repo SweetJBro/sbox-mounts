@@ -60,6 +60,9 @@ public struct PerfectDark : ISurface
 		// See-through surfaces also take their vertices' alpha: glass, water and light shafts are
 		// often untextured, and a level may have put its env colour's alpha into the vertices.
 		if ( UseTranslucent ) o.Opacity *= i.Varyings.Color.a;
+		// A solid surface is wholly opaque, as the game's opaque render modes draw it: its
+		// texture's alpha (an intensity texture's brightness) must not reach the picture's alpha.
+		if ( !UseTranslucent && !UseAlphaTest ) o.Opacity = 1;
 		o.Roughness = 1;
 		o.Metalness = 0;
 		o.AmbientOcclusion = 1;
