@@ -47,6 +47,14 @@ public sealed class PdArms : Component
 		public Vector3 HandFromLower;         // where the hand sits in the forearm's space
 		public HashSet<int> Bones = new();    // everything that belongs to this arm
 		public Dictionary<int, (string Gun, Rotation Turn)> Fingers = new();   // outside finger bone -> the gun joint it follows
+
+		/// <summary>
+		/// The gun's own pieces worn on this forearm (the laser's emitter), each as made relative to
+		/// the game's elbow. They keep that place but move with the outside wrist, which sits further
+		/// back than the game's own small hand's: left at the game's wrist they would land on the
+		/// back of the outside hand.
+		/// </summary>
+		public List<(int Index, Transform FromElbow)> Worn = new();
 	}
 
 	SkinnedModelRenderer _arms;
@@ -96,6 +104,7 @@ public sealed class PdArms : Component
 	public void Release()
 	{
 		if ( _arms.IsValid() ) _arms.GameObject.Destroy();
+		if ( Source.IsValid() && Source.SceneModel is { } gunDrawn && (_right?.Worn.Count > 0 || _left?.Worn.Count > 0) ) gunDrawn.ClearBoneOverrides();
 		(_arms, _right, _left) = (null, null, null);
 	}
 
@@ -191,8 +200,15 @@ public sealed class PdArms : Component
 		for ( int f = 0; f < gunOrdered.Count && f < armOrdered.Count; f++ ) Pair( gunOrdered[f], armOrdered[f], align, followed );
 		Pair( Chain( gunThumb ), Chain( armThumb ), align, followed );
 
+		var worn = new List<(int, Transform)>();
+		if ( gun.Bones.GetBone( elbow ) is { } gunElbow )
+			foreach ( var bone in gun.Bones.AllBones )
+				if ( bone.Parent == gunElbow && bone.Name != wrist )
+					worn.Add( (bone.Index, gunElbow.LocalTransform.ToLocal( bone.LocalTransform )) );
+
 		return new Side
 		{
+			Worn = worn,
 			Fingers = followed,
 			Hand = hand, Lower = lower, Elbow = elbow, Wrist = wrist,
 			Turn = gunWrist.LocalTransform.Rotation.Inverse * align * hand.LocalTransform.Rotation,
@@ -337,6 +353,17 @@ public sealed class PdArms : Component
 		var handRotation = wrist.Rotation * side.Turn;
 		var handPosition = wrist.PointToWorld( side.PalmOnGun ) - handRotation * side.PalmOnArm;
 		Set( side.Hand, new Transform( handPosition, handRotation ) );
+
+		// What the gun wears on this forearm goes back with the outside wrist.
+		if ( side.Worn.Count > 0 && Source.SceneModel is { } gunDrawn )
+		{
+			var back = handPosition - wrist.Position;
+			foreach ( var (index, fromElbow) in side.Worn )
+			{
+				var at = elbow.ToWorld( fromElbow );
+				gunDrawn.SetBoneOverride( index, at.WithPosition( at.Position + back ) );
+			}
+		}
 
 		// The forearm: as it was made relative to the hand, then swung to come from the gun's elbow.
 		var lowerRotation = handRotation * side.LowerFromHand;
