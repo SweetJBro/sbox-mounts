@@ -14,6 +14,17 @@ namespace PerfectDark.Formats;
 /// </summary>
 public static class PdPortalView
 {
+	/// <summary>Half-width and half-height at unit depth, for projecting portals and clipping their rooms.</summary>
+	public static (float X, float Y) Tangents( float degrees, bool vertical, float aspect )
+	{
+		float t = MathF.Tan( degrees * MathF.PI / 360 );
+		return vertical ? (t * aspect, t) : (t, t / aspect);
+	}
+
+	/// <summary>Camera tracks in the ROM store vertical angles.</summary>
+	public static float CameraFov( float verticalDegrees, bool vertical, float aspect ) =>
+		vertical ? verticalDegrees : MathF.Atan( Tangents( verticalDegrees, true, aspect ).X ) * 360 / MathF.PI;
+
 	/// <summary>The most openings looked through in one go, so a level with a great many cannot stall a frame.</summary>
 	public const int MostSteps = 20000;
 

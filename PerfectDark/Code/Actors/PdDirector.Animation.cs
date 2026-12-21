@@ -85,8 +85,7 @@ sealed partial class PdDirector
 		{
 			if ( _savedFov == 0 ) _savedFov = camera.FieldOfView;
 			float vertical = parts[1].Camera + linear * (60 - parts[1].Camera);
-			float aspect = Screen.Width / System.Math.Max( 1f, Screen.Height );
-			camera.FieldOfView = System.MathF.Atan( System.MathF.Tan( vertical * System.MathF.PI / 360 ) * aspect ) * 360 / System.MathF.PI;
+			camera.FieldOfView = PdPortalView.CameraFov( vertical, camera.FovAxis == CameraComponent.Axis.Vertical, PdRoomView.Aspect( camera ) );
 		}
 		if ( parts[2].Camera * (1 - linear) > 0.01f )
 		{

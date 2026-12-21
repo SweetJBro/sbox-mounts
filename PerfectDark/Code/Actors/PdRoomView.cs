@@ -91,6 +91,15 @@ public sealed partial class PdRoomView : Component
 	float _near;
 	const float NearLimit = 2;
 
+	internal static float Aspect( CameraComponent camera )
+	{
+		var rect = camera.ScreenRect;
+		return rect.Width > 0 && rect.Height > 0 ? rect.Width / rect.Height : 1f;
+	}
+
+	internal static (float X, float Y) Tangents( CameraComponent camera ) =>
+		PdPortalView.Tangents( camera.FieldOfView, camera.FovAxis == CameraComponent.Axis.Vertical, Aspect( camera ) );
+
 	// An ordinary player can stand eight inches from a wall. At a diagonal
 	// the corners of the default near plane reach through it into other rooms.
 	void KeepWallsInView( CameraComponent camera )
@@ -149,8 +158,7 @@ public sealed partial class PdRoomView : Component
 
 		PdLevel.IncludeDoorways( inside, Portals, gx, gy, gz, OpenDeck );
 		var transform = camera.WorldTransform;
-		float tanX = System.MathF.Tan( camera.FieldOfView * 0.5f * System.MathF.PI / 180f );
-		float tanY = tanX * Screen.Height / System.Math.Max( Screen.Width, 1f );
+		var (tanX, tanY) = Tangents( camera );
 		var focus = camera.WorldPosition + camera.WorldRotation.Forward * (500 * ModelBuilding.Inches);
 		var point = focus / ModelBuilding.Inches;
 		var sight = scanning ? Scanner.Visible( Level, (point.y, point.z, point.x) )

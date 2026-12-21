@@ -338,9 +338,9 @@ public sealed partial class PdDirector
 		if ( !camera.IsValid() || !guard.IsValid() || !testSpawn && !guard.GameObject.Active ) return false;
 		var point = guard.WorldPosition + Vector3.Up * 36;
 		var local = camera.WorldTransform.PointToLocal( point );
-		float half = local.x * System.MathF.Tan( camera.FieldOfView * System.MathF.PI / 360 );
-		if ( local.x <= 0 || System.MathF.Abs( local.y ) > half ||
-			System.MathF.Abs( local.z ) > half * Screen.Height / System.Math.Max( 1f, Screen.Width ) ) return false;
+		var (tanX, tanY) = PdRoomView.Tangents( camera );
+		if ( local.x <= 0 || System.MathF.Abs( local.y ) > local.x * tanX ||
+			System.MathF.Abs( local.z ) > local.x * tanY ) return false;
 		var ray = Scene.Trace.Ray( camera.WorldPosition, point ).IgnoreGameObjectHierarchy( guard.GameObject ).WithoutTags( "trigger" );
 		if ( PlayerObject() is { } player ) ray = ray.IgnoreGameObjectHierarchy( player );
 		return !ray.Run().Hit;
