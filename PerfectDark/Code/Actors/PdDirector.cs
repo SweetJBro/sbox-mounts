@@ -611,8 +611,30 @@ public sealed partial class PdDirector : Component, IPdWorld, Component.IDamagea
 		if ( _messages.Count > 4 ) _messages.RemoveAt( 0 );
 	}
 
+	// A narrow leaf or the seam between two doors is easy to miss.
+	// Keep normal presses first, then sample either side of the aim ray.
+	void TryDoor()
+	{
+		foreach ( var pc in Scene.GetAllComponents<PlayerController>() )
+		{
+			if ( pc.IsProxy || !pc.EnablePressing || pc.Hovered.IsValid() || pc.Pressed.IsValid() ||
+				!Input.Pressed( string.IsNullOrEmpty( pc.UseButton ) ? "use" : pc.UseButton ) ) continue;
+			var eye = pc.EyePosition;
+			var aim = pc.EyeAngles.ToRotation();
+			foreach ( float offset in new[] { 0f, -10f, 10f, -24f, 24f } )
+			{
+				var hit = Scene.Trace.Ray( eye, eye + aim.Forward * 110 + aim.Right * offset )
+					.IgnoreGameObjectHierarchy( pc.GameObject ).WithoutTags( "trigger" ).Run();
+				if ( !hit.Hit || !hit.GameObject.IsValid() || hit.GameObject.GetComponent<PdDoorMover>() is not { Laser: false } door ) continue;
+				pc.StartPressing( door );
+				break;
+			}
+		}
+	}
+
 	protected override void OnUpdate()
 	{
+		if ( !MissionEnded && !Cinematic && !_lead.Locked ) TryDoor();
 		if ( _machine is not null && !IsProxy ) { UpdateScene(); UpdatePerformance(); }
 		_messages.RemoveAll( m => m.Gone );
 		if ( !MissionEnded && _machine is { } m && PdCast.TimerVisible( m.CountdownShown, _lead.Locked, _lead.Flags ) )

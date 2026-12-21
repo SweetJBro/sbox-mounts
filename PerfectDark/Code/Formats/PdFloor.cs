@@ -58,6 +58,20 @@ public sealed class PdFloor
 				return high == 2 && run > 10 && Top - Bottom > 1.6f * run;
 			}
 		}
+		// A low vertical boundary has a post (two vertices at the
+		// same X/Z). Exclude sloping stair planes and ladder volumes.
+		public bool IsRail
+		{
+			get
+			{
+				if ( Flags is not (4 or 0x1c) || Top - Bottom is < 60 or > 135 ) return false;
+				for ( int i = 0; i < X.Length; i++ )
+					for ( int j = 0; j < i; j++ )
+						if ( X[i] == X[j] && Z[i] == Z[j] && MathF.Abs( Y[i] - Y[j] ) >= 60 ) return true;
+				return false;
+			}
+		}
+
 		public float Top => System.Linq.Enumerable.Max( Y );
 		public float MinX => System.Linq.Enumerable.Min( X );
 		public float MaxX => System.Linq.Enumerable.Max( X );

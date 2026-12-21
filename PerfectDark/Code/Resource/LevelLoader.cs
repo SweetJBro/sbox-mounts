@@ -166,7 +166,7 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 			for ( int i = 0; i < points.Count; i++ ) indices.Add( i );
 			if ( floor is not null )
 			{
-				if ( stage.Geometry is "sho" or "ame" or "lue" ) AddSafetyWalls( stage.Geometry, floor, points, indices );
+				AddSafetyWalls( stage.Geometry, floor, points, indices );
 				CreateLadders( world, floor );
 			}
 			builder.AddCollisionMesh( points, indices );
@@ -273,16 +273,14 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 	{
 		foreach ( var wall in floor.Barriers )
 		{
-			if ( geometry == "ame" )
+			bool shaft = geometry switch
 			{
-				if ( wall.Room != 99 || wall.Flags != 4 ) continue;
-			}
-			else if ( geometry == "lue" )
-			{
-				// The double ring of containment pods has open shafts under the movable pods.
-				if ( wall.Room is < 250 or > 265 || wall.Flags != 4 ) continue;
-			}
-			else if ( wall.Room != 66 || wall.MinX < -3220 || wall.MaxX > -3000 || wall.Top < 50 ) continue;
+				"ame" => wall.Room == 99 && wall.Flags == 4,
+				"lue" => wall.Room is >= 250 and <= 265 && wall.Flags == 4,
+				"sho" => wall.Room == 66 && wall.MinX >= -3220 && wall.MaxX <= -3000 && wall.Top >= 50,
+				_ => false
+			};
+			if ( !shaft && !wall.IsRail ) continue;
 			int first = points.Count;
 			for ( int i = 0; i < wall.X.Length; i++ )
 				points.Add( ModelBuilding.Point( wall.X[i], wall.Y[i], wall.Z[i], ModelBuilding.Inches ) );
@@ -805,12 +803,21 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 			// mesh can be one-sided, leaving a rider standing on its underside.
 			// Preserve the original mesh for enclosed cars and irregular platforms.
 			var extent = shown.Bounds.Size;
-			if ( placed.Model == 176 && placed.MonitorPrograms is not null ||
+			bool glass = PdPlacedObject.IsGlass( placed.Type );
+			if ( glass || placed.Model == 176 && placed.MonitorPrograms is not null ||
 				(placed.Lift is not null && PdLift.SolidDeck( extent.x, extent.y, extent.z )) ||
 				(placed.Opens is not null && gates.ContainsKey( placed.Index )) )
 			{
 				var deck = go.AddComponent<BoxCollider>();
-				deck.Scale = model.Bounds.Size;
+				// Keep the volume on the breakable prop so smashing it clears
+				// the opening. Some window models consist of a single plane.
+				var size = model.Bounds.Size;
+				if ( glass )
+				{
+					var scale = go.WorldScale;
+					size = new Vector3( System.MathF.Max( size.x, 1 / scale.x ), System.MathF.Max( size.y, 1 / scale.y ), System.MathF.Max( size.z, 1 / scale.z ) );
+				}
+				deck.Scale = size;
 				deck.Center = model.Bounds.Center;
 				deck.Static = go.IsStatic;
 			}

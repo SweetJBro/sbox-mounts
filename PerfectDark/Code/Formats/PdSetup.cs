@@ -105,7 +105,9 @@ public sealed class PdPlacedObject
 	/// Whether the mount settles it onto the floor below its pad. The game drops nothing as it
 	/// places objects; loose things are settled here, but never a door, a lift car or a hovercar.
 	/// </summary>
-	public static bool Drops( PdPlacedObject o ) => o.Type != Door && o.Lift is null && !IsVehicle( o.Type );
+	public static bool Drops( PdPlacedObject o ) => o.Type != Door && !IsGlass( o.Type ) && o.Lift is null && !IsVehicle( o.Type );
+
+	public static bool IsGlass( int kind ) => kind is 0x2a or 0x2f;
 
 	public const int Door = 0x01, Mine = 0x3a;
 

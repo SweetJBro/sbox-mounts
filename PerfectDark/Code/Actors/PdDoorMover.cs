@@ -247,7 +247,11 @@ public sealed class PdDoorMover : Component, Component.IPressable
 	GameObject Nearest()
 	{
 		foreach ( var player in Scene.GetAllComponents<PlayerController>() )
-			if ( player.WorldPosition.Distance( _closedPosition ) < Near ) return player.GameObject;
+		{
+			var chest = player.WorldPosition + Vector3.Up * 36;
+			var closest = _threshold?.ClosestPoint( chest ) ?? _closedPosition;
+			if ( chest.Distance( closest ) < Near ) return player.GameObject;
+		}
 		return null;
 	}
 
