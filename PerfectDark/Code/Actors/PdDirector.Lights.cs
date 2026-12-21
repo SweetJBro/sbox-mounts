@@ -14,7 +14,7 @@ sealed partial class PdDirector
 	readonly System.Collections.Generic.Dictionary<int, int> _shownBrightness = new();
 
 	/// <summary>Muzzle flashes lighting rooms for a moment (lightsTick and roomFlashLighting).</summary>
-	readonly PdRoomFlash _flash = new();
+	PdRoomFlash _flash => _environment.Flash;
 	readonly System.Collections.Generic.HashSet<int> _flashShown = new();
 	const int GunFlash = 64, GunFlashLimit = 80, QuarterTicks = 4;
 
@@ -99,6 +99,9 @@ sealed partial class PdDirector
 
 		foreach ( int number in _litRooms )
 		{
+			// As in roomsTickLighting, settle the visible and standby rooms.
+			// Script queries still read the current light anywhere on the map.
+			if ( _view.IsValid() && !_view.PrepareLighting( number ) ) continue;
 			int settled = Regional( number );
 			if ( _shownBrightness.TryGetValue( number, out int shown ) && shown == settled ) continue;
 			_shownBrightness[number] = settled;
@@ -113,7 +116,15 @@ sealed partial class PdDirector
 
 	PdRoomLight Lights( int room )
 	{
-		if ( !_lights.TryGetValue( room, out var light ) ) _lights[room] = light = new PdRoomLight();
+		if ( !_lights.TryGetValue( room, out var light ) )
+		{
+			_lights[room] = light = new PdRoomLight();
+			_litRooms.Add( room );
+			// Scripts can introduce new lights after the transfer table is ready.
+			if ( _spill is not null && _rooms is not null )
+				for ( int r = 1; r <= _rooms.RoomCount; r++ )
+					if ( _spill.Weight( r, room ) > 0 ) _litRooms.Add( r );
+		}
 		return light;
 	}
 

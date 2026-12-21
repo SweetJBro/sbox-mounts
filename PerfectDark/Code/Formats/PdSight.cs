@@ -30,7 +30,25 @@ public readonly record struct PdNoise( float Least, float Most, float Step, floa
 /// <summary>The game's angles between characters and what they face (chraction.c).</summary>
 public static class PdSight
 {
-	/// <summary>The game's own two pi (M_BADTAU), a little short of the true one.</summary>
+	// Aim inside the present hull, including after a character crouches or
+	// goes under a low lintel. Compact robots have no humanoid head bone.
+	public static float AimHeight( float height, bool eyes )
+		=> Math.Min( eyes ? 60 : 50, height * (eyes ? 0.85f : 0.7f) );
+
+	/// <summary>How safe the guard feels given injuries, nearby backup and the player's weapon.</summary>
+	public static int Safety( bool hurt, int weapon, int backup )
+	{
+		int threat = weapon switch
+		{
+			>= 2 and <= 9 or 27 => 0,
+			>= 10 and <= 19 or 21 => 1,
+			20 or 22 or 23 or 24 or 25 => 2,
+			_ => -1
+		};
+		int score = 6 - (hurt ? 2 : 0) - threat - Math.Max( 0, 2 - backup );
+		return backup > 0 ? Math.Max( 3, score ) : score;
+	}
+
 	public const float Tau = 3.141092641f * 2;
 
 	/// <summary>A 256th of a turn, as chrIsInTargetsFovX counts angles.</summary>
@@ -75,12 +93,15 @@ public static class PdSight
 	/// <summary>The team bit of onlookers, who are no one's enemy.</summary>
 	public const int NonCombat = 0x80;
 
+	/// <summary>Same-floor searches use centimetres, with two special values in the setup byte.</summary>
+	public static int ScanRange( int value ) => value switch { 0 => 1500, 255 => 9999, _ => value * 40 };
+
 	/// <summary>
 	/// The nearest living character on no team of mine, nearer than range, that is not hidden and
 	/// not an onlooker (aiDetectEnemy, aiDetectEnemyOnSameFloor). With a height, only those within
 	/// it up or down count; with a sight test, only those it passes. -1 when there is none.
 	/// </summary>
-	public static int NearestEnemy( Someone me, IEnumerable<Someone> all, float range, float? height, Func<Someone, bool> seen )
+	public static int NearestEnemy( Someone me, IEnumerable<Someone> all, float range, float? height, Func<Someone, bool> seen, int verticalAngle = 0 )
 	{
 		int best = -1;
 		float nearest = float.MaxValue;
@@ -91,6 +112,7 @@ public static class PdSight
 			float dx = other.X - me.X, dy = other.Y - me.Y, dz = other.Z - me.Z;
 			float d = MathF.Sqrt( dx * dx + dy * dy + dz * dz );
 			if ( d >= range || d >= nearest || d == 0 ) continue;
+			if ( verticalAngle != 0 && !Within( Rise( dx, dy, dz ), verticalAngle ) ) continue;
 			if ( seen is not null && !seen( other ) ) continue;
 			nearest = d;
 			best = other.Number;
@@ -143,4 +165,43 @@ public static class PdKeys
 		return side >= 0;
 	}
 
+}
+
+/// <summary>Ten samples per second per actor. A script can retarget more than once per tick.</summary>
+public sealed class PdRangeHistory
+{
+	sealed class Track
+	{
+		public readonly Queue<(int Tick, (float X, float Y, float Z) At)> History = new();
+		public (float X, float Y, float Z) Latest;
+		public int Tick;
+	}
+	readonly Dictionary<int, Track> _tracks = new();
+
+	public void Add( int actor, int tick, (float X, float Y, float Z) point )
+	{
+		if ( !_tracks.TryGetValue( actor, out var track ) ) _tracks[actor] = track = new();
+		track.Latest = point;
+		track.Tick = tick;
+		track.History.Enqueue( (tick, point) );
+		while ( track.History.Peek().Tick < tick - 60 ) track.History.Dequeue();
+	}
+
+	static float Distance( (float X, float Y, float Z) a, (float X, float Y, float Z) b )
+	{
+		float x = a.X - b.X, y = a.Y - b.Y, z = a.Z - b.Z;
+		return MathF.Sqrt( x * x + y * y + z * z );
+	}
+
+	public float? Change( int actor, int target )
+	{
+		if ( !_tracks.TryGetValue( actor, out var a ) || !_tracks.TryGetValue( target, out var b ) ||
+			a.Tick != b.Tick || a.History.Count < 2 || b.History.Count < 2 ) return null;
+		int common = Math.Max( a.History.Peek().Tick, b.History.Peek().Tick );
+		var earlierA = a.History.Peek().At;
+		foreach ( var sample in a.History ) if ( sample.Tick >= common ) { earlierA = sample.At; break; }
+		var earlierB = b.History.Peek().At;
+		foreach ( var sample in b.History ) if ( sample.Tick >= common ) { earlierB = sample.At; break; }
+		return Distance( a.Latest, b.Latest ) - Distance( earlierA, earlierB );
+	}
 }

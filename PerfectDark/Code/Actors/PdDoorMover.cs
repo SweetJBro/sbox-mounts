@@ -13,6 +13,8 @@ namespace PerfectDark;
 public sealed class PdDoorMover : Component, Component.IPressable
 {
 	[Property] public bool Swings { get; set; }
+	[Property] public bool Laser { get; set; }
+	[Property] public bool TwoWay { get; set; }
 
 	/// <summary>Sliding and rising doors: where it has gone to when fully across, from where it is closed.</summary>
 	[Property] public Vector3 Travel { get; set; }
@@ -85,7 +87,7 @@ public sealed class PdDoorMover : Component, Component.IPressable
 	{
 		if ( !Lift.IsValid() || LiftStop < 0 || _wantOpen ) return false;
 		if ( Lift.At == LiftStop && Lift.Stationary ) return false;
-		Lift.GoTo( LiftStop );
+		Lift.Summon( LiftStop );
 		return true;
 	}
 
@@ -96,18 +98,41 @@ public sealed class PdDoorMover : Component, Component.IPressable
 	const float Near = 130;
 
 	Vector3 _closedPosition;
+	BBox? _threshold;
 	Rotation _closedRotation;
 	bool _wantOpen, _started;
 	float _frac, _speed;
 	TimeSince _fullyOpen, _looked;
 	readonly Formats.PdDoor _door = new();
+	PdThing _thing;
+	bool KeepOpen => _thing.IsValid() && (_thing.ObjectFlags & Formats.PdDoor.KeepOpen) != 0;
+
+	void SetBeam()
+	{
+		bool live = _frac < 1;
+		if ( Components.Get<ModelRenderer>( FindMode.EverythingInSelf ) is { } renderer )
+		{
+			renderer.Enabled = live && (!_thing.IsValid() || (_thing.ObjectFlags2 & 0x80000) == 0);
+			renderer.Tint = renderer.Tint.WithAlpha( 1 - _frac );
+		}
+		if ( Components.Get<ModelCollider>( FindMode.EverythingInSelf ) is { } collider ) collider.Enabled = live;
+	}
 
 	protected override void OnStart()
 	{
 		(_closedPosition, _closedRotation, _started) = (WorldPosition, WorldRotation, true);
+		if ( GetComponent<ModelRenderer>() is { } shown ) _threshold = shown.Bounds;
 		(_door.MaxFrac, _door.SpeedPerSecond, _door.AccelPerSecond) = (MaxFrac, Speed, Accel);
+		_thing = GetComponent<PdThing>();
+		if ( Laser )
+		{
+			_door.Kind = Formats.PdDoor.Laser;
+			if ( KeepOpen ) { _frac = 1; _wantOpen = true; }
+			SetBeam();
+		}
 	}
 
+	internal float Opening => _frac;
 	public bool IsOpen => _frac >= MaxFrac && _wantOpen;
 	public bool IsClosed => _frac <= 0 && !_wantOpen;
 	public bool IsOpening => _wantOpen && _frac < MaxFrac;
@@ -115,7 +140,8 @@ public sealed class PdDoorMover : Component, Component.IPressable
 
 	public bool Press( Component.IPressable.Event e )
 	{
-		if ( GetComponent<PdThing>() is { } thing ) thing.Activated = true;
+		if ( Laser ) return false;
+		if ( GetComponent<PdThing>() is { } thing ) thing.Activate( e.Source?.GameObject );
 
 		// A locked door, with nothing in hand for it, says so and stays shut (propdoorInteract).
 		if ( !_wantOpen && !OpensFor( e.Source?.GameObject ) )
@@ -123,12 +149,42 @@ public sealed class PdDoorMover : Component, Component.IPressable
 			PdDirector.Of( Scene )?.Tell( LockedText );
 			return false;
 		}
+		// Calling the lift again while the car is arriving must not shut
+		// a half-open gate in the caller's face.
+		if ( Lift.IsValid() && IsOpening ) return true;
+		ChooseSwing( e.Source?.GameObject );
 		return Use();
+	}
+
+	// Once moving, keep the same sign until it closes, even when used from the far side.
+	void ChooseSwing( GameObject who )
+	{
+		if ( !IsClosed || !TwoWay || !Swings || !who.IsValid() || Pad is null ) return;
+		var p = who.WorldPosition / ModelBuilding.Inches;
+		bool front = Formats.PdKeys.InFront( p.y, p.z, p.x, Pad, Flip );
+		int sign = Formats.PdDoorMotion.SwingSign( (int)Sign, TwoWay, front, Flip );
+		if ( Sign == sign ) return;
+		Sign = sign;
+		if ( Partner.IsValid() && Partner.IsClosed ) Partner.Sign *= -1;
+	}
+
+	internal bool Approach( GameObject who )
+	{
+		if ( _wantOpen ) return true;
+		// Repeated pathfinding attempts on this landing must not reverse
+		// the gate on every frame while a passenger is waiting elsewhere.
+		if ( Lift.IsValid() && Lift.At == LiftStop && Lift.CalledAway && who?.GetComponent<PdGuard>() is not null ) return false;
+		if ( Laser || !OpensFor( who ) ) return false;
+		if ( CallsLift() ) return true;
+		ChooseSwing( who );
+		Ask( true, true );
+		return true;
 	}
 
 	/// <summary>Opens or closes it for someone it is unlocked for, or calls its lift.</summary>
 	public bool Use()
 	{
+		if ( Laser ) return false;
 		if ( CallsLift() ) return true;
 		Log.Info( $"Perfect Dark: door {GameObject.Name} used; {(_wantOpen ? "closing" : "opening")}, {(Swings ? "swings" : "slides")} to {MaxFrac:0.##} at {Speed:0.##} a second" );
 		Ask( !_wantOpen, true );
@@ -149,10 +205,44 @@ public sealed class PdDoorMover : Component, Component.IPressable
 	public void Ask( bool open, bool tellPartner )
 	{
 		_wantOpen = open;
+		if ( !open && GetComponent<PdThing>() is { } thing ) thing.ObjectFlags &= ~Formats.PdDoor.KeepOpen;
 		if ( tellPartner && Partner.IsValid() ) Partner.Ask( open, false );
 	}
 
-	bool SomeoneNear() => Nearest() is not null;
+	bool SomeoneNear()
+	{
+		// A lift cannot depart until the gate closes. A passenger in the middle of
+		// the car is still well inside the ordinary door's approach radius.
+		if ( !Lift.IsValid() )
+		{
+			if ( Nearest() is not null ) return true;
+			foreach ( var guard in Scene.GetAllComponents<PdGuard>() )
+				if ( guard.GameObject.Active && !guard.IsDead && guard.WorldPosition.Distance( _closedPosition ) < 65 ) return true;
+			return false;
+		}
+		if ( _threshold is not { } gate ) return Nearest() is not null;
+		bool Across( Vector3 feet, float radius )
+		{
+			return feet.x >= gate.Mins.x - radius && feet.x <= gate.Maxs.x + radius
+				&& feet.y >= gate.Mins.y - radius && feet.y <= gate.Maxs.y + radius
+				&& feet.z + 70 > gate.Mins.z && feet.z < gate.Maxs.z;
+		}
+		foreach ( var player in Scene.GetAllComponents<PlayerController>() )
+			if ( Across( player.WorldPosition, 16 ) ) return true;
+		bool occupied = false;
+		foreach ( var guard in Scene.GetAllComponents<PdGuard>() )
+		{
+			if ( !guard.GameObject.Active || guard.IsDead || !Across( guard.WorldPosition, (guard.GetComponent<BoxCollider>()?.Scale.x ?? 28) * 0.5f ) ) continue;
+			occupied = true;
+			// A pursuing guard can stand on the sill above a player who called
+			// the lift. Step to the nearest side using the normal hull sweep.
+			if ( _fullyOpen < CloseAfter + 1 ) continue;
+			var normal = gate.Size.x < gate.Size.y ? Vector3.Forward : Vector3.Left;
+			if ( Vector3.Dot( normal, guard.WorldPosition - gate.Center ) < 0 ) normal = -normal;
+			if ( !guard.ClearThreshold( normal * 24 ) ) guard.ClearThreshold( -normal * 24 );
+		}
+		return occupied;
+	}
 
 	GameObject Nearest()
 	{
@@ -169,8 +259,8 @@ public sealed class PdDoorMover : Component, Component.IPressable
 		if ( _looked > 0.25f )
 		{
 			_looked = 0;
-			if ( Automatic && !_wantOpen && Nearest() is { } near && OpensFor( near ) && !CallsLift() ) Ask( true, true );
-			else if ( _wantOpen && CloseAfter > 0 && _frac >= MaxFrac && _fullyOpen > CloseAfter && !SomeoneNear() ) Ask( false, true );
+			if ( Automatic && !_wantOpen && Nearest() is { } near ) Approach( near );
+			else if ( _wantOpen && !KeepOpen && CloseAfter > 0 && _frac >= MaxFrac && _fullyOpen > CloseAfter && !SomeoneNear() ) Ask( false, true );
 		}
 
 		float before = _frac;
@@ -184,6 +274,7 @@ public sealed class PdDoorMover : Component, Component.IPressable
 		if ( heading == 0 && _heading != 0 ) Sound( new[] { _frac > 0 ? OpenedSound : ClosedSound } );
 		_heading = heading;
 		if ( !moving ) return;
+		if ( Laser ) { SetBeam(); return; }
 
 		if ( Swings )
 		{

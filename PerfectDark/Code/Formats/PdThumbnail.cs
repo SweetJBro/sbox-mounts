@@ -78,7 +78,14 @@ public static class PdThumbnail
 		return image;
 	}
 
-	static void Fill( byte[] image, float[] depth, int width, int height, float halfAcross, float halfDown, ReadOnlySpan<float> a, ReadOnlySpan<float> b, ReadOnlySpan<float> c )
+	static int Texel( PdImage source, float u, float v )
+	{
+		int x = Math.Clamp( (int)(u * source.Width), 0, source.Width - 1 );
+		int y = Math.Clamp( (int)(v * source.Height), 0, source.Height - 1 );
+		return (y * source.Width + x) * 4;
+	}
+
+	internal static void Fill( byte[] image, float[] depth, int width, int height, float halfAcross, float halfDown, ReadOnlySpan<float> a, ReadOnlySpan<float> b, ReadOnlySpan<float> c, PdImage texture = null, PdImage firstTexture = null, float blend = 1 )
 	{
 		float ax = (0.5f + a[0] / (a[2] * 2 * halfAcross)) * width, ay = (0.5f - a[1] / (a[2] * 2 * halfDown)) * height;
 		float bx = (0.5f + b[0] / (b[2] * 2 * halfAcross)) * width, by = (0.5f - b[1] / (b[2] * 2 * halfDown)) * height;
@@ -105,6 +112,24 @@ public static class PdThumbnail
 				float ahead = wa * a[2] + wb * b[2] + wc * c[2];
 				int at = y * width + x;
 				if ( ahead >= depth[at] ) continue;
+				// The title reuses this rasterizer with per-vertex light
+				// and environment-map coordinates on its 3D models.
+				if ( texture is not null )
+				{
+					float u = wa * a[4] + wb * b[4] + wc * c[4], v = wa * a[5] + wb * b[5] + wc * c[5];
+					int texel = Texel( texture, u, v );
+					int from = firstTexture is null ? 0 : Texel( firstTexture, u, v );
+					if ( texture.Rgba[texel + 3] < 16 && (firstTexture is null || firstTexture.Rgba[from + 3] < 16) ) continue;
+					float brightness = wa * a[3] + wb * b[3] + wc * c[3];
+					for ( int k = 0; k < 3; k++ )
+					{
+						float colour = texture.Rgba[texel + k];
+						if ( firstTexture is not null ) colour = firstTexture.Rgba[from + k] * (1 - blend) + colour * blend;
+						image[at * 4 + k] = (byte)Math.Clamp( colour * brightness, 0, 255 );
+					}
+					depth[at] = ahead;
+					continue;
+				}
 				depth[at] = ahead;
 
 				// A little darker with distance, so that depth reads.

@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Generic;
 
 namespace PerfectDark.Formats;
+
+public enum PdLiftAction { None, Board, Ride, Exit }
 
 /// <summary>
 /// A lift as the level's setup has it (struct liftobj, type 0x30): up to four stops, each a pad,
@@ -9,6 +12,44 @@ namespace PerfectDark.Formats;
 /// </summary>
 public sealed class PdLift
 {
+	public const int LastSlot = 10;
+
+	/// <summary>AIWAITLIFT and AIONLIFT mark the edges of a lift journey.</summary>
+	public static PdLiftAction Travel( PdPad from, PdPad to )
+	{
+		if ( from is null || to is null || from.Lift is < 1 or > LastSlot || from.Lift != to.Lift ) return PdLiftAction.None;
+		return (from.Flags & 0xc00, to.Flags & 0xc00) switch
+		{
+			(0x400, 0x800) => PdLiftAction.Board,
+			(0x800, 0x800) => PdLiftAction.Ride,
+			(0x800, 0x400) => PdLiftAction.Exit,
+			_ => PdLiftAction.None
+		};
+	}
+
+	// chr_gopos_update_lift_action allows a short step up and a longer
+	// drop. Height is the car's signed distance above the landing, in cm.
+	public static bool CanCross( bool boarding, float height, float opening )
+		=> opening >= 0.5f && (boarding ? height > -100 && height <= 40 : height >= -30 && height < 100);
+
+	/// <summary>Only slab-like platforms at least one player wide, in engine inches.</summary>
+	public static bool SolidDeck( float width, float length, float height ) =>
+		height > 0 && height <= 18 && Math.Min( width, length ) >= Math.Max( 32, height * 4 );
+
+	/// <summary>Setup records name one leaf per landing. Bind its sibling to the same stop.</summary>
+	public static Dictionary<int, (int Car, int Stop)> Gates( IReadOnlyList<PdPlacedObject> objects )
+	{
+		var gates = new Dictionary<int, (int, int)>();
+		foreach ( var car in objects )
+			if ( car.Lift is { } lift )
+				for ( int stop = 0; stop < lift.Doors.Length; stop++ )
+					if ( lift.Doors[stop] >= 0 ) gates[lift.Doors[stop]] = (car.Index, stop);
+		foreach ( var door in objects )
+			if ( door.Opens is { Sibling: >= 0 } pair && gates.TryGetValue( door.Index, out var landing ) )
+				gates.TryAdd( pair.Sibling, landing );
+		return gates;
+	}
+
 	public int[] Stops = { -1, -1, -1, -1 };
 
 	/// <summary>The object index of the door at each stop, or -1.</summary>
@@ -74,6 +115,17 @@ public sealed class PdLiftMotion
 
 	public bool Moving => At != Aim;
 
+	int _called = -1;
+	public bool CalledAway => Moving || _called >= 0 && _called != At;
+
+	/// <summary>Someone waiting outside requests a stop. Only a script may
+	/// interrupt boarding by sending the lift away before the gate closes.</summary>
+	public void Summon( PdLift lift, int stop )
+	{
+		if ( stop < 0 || stop >= lift.Stops.Length || lift.Stops[stop] < 0 || stop == Aim ) return;
+		_called = stop;
+	}
+
 	/// <summary>
 	/// One tick. <paramref name="doorShut"/> says whether the door at a stop is closed (true if
 	/// there is none); <paramref name="locked"/> whether it has a key lock; <paramref name="gap"/>
@@ -103,6 +155,14 @@ public sealed class PdLiftMotion
 				return Event.Arrived;
 			}
 			return happened;
+		}
+
+		if ( _called == At ) _called = -1;
+		if ( _called >= 0 && (lift.Doors[At] < 0 || doorShut( At )) )
+		{
+			GoTo( lift, _called );
+			_called = -1;
+			return Event.None;
 		}
 
 		// At the stop it was going to: once its door there is shut (and not key-locked), on to the next.

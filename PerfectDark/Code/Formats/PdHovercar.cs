@@ -26,6 +26,24 @@ public sealed class PdPath
 /// </summary>
 public sealed class PdHovercarMotion
 {
+	public bool Armed;
+	public float RotorDegrees, RotorSpeed;
+	float _rotorAim;
+	int _rotorTicks;
+
+	public void Rotor( int raw, int ticks )
+	{
+		_rotorAim = raw / 10f;
+		_rotorTicks = ticks;
+		if ( ticks <= 0 ) RotorSpeed = _rotorAim;
+	}
+
+	public void TickRotor()
+	{
+		if ( _rotorTicks > 0 ) RotorSpeed += (_rotorAim - RotorSpeed) / _rotorTicks--;
+		RotorDegrees = (RotorDegrees + RotorSpeed) % 360;
+	}
+
 	public float Speed, SpeedAim, SpeedTime = -1;
 	public int Path = -1, NextStep;
 

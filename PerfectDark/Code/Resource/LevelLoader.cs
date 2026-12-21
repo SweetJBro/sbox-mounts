@@ -124,62 +124,11 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 		var environment = PdEnvironment.For( Host.Rom.DataSegment, PdStages.NumberOf( Host.Rom.DataSegment, geometryFile, padsFile, setupFile ) );
 		if ( environment.EnvAlpha ) UseEnvAlpha( level.Geometry );
 
-		string worldName = $"{Host.Ident}/maps/{stage.Name}/world.vmdl";
-		var points = new List<Vector3>();
-		var meshes = ModelBuilding.Meshes( Host, worldName, level.Geometry, ModelBuilding.Inches, true, points, level: true );
-
-		var world = new GameObject( true, stage.Title ) { IsStatic = true };
-
-		if ( meshes.Count > 0 )
-		{
-			var builder = Model.Builder.WithName( worldName );
-			builder.AddBone( ModelBuilding.JointName( 0 ), Vector3.Zero, Rotation.Identity, null );
-			foreach ( var mesh in meshes ) builder.AddMesh( mesh );
-
-			// Every triangle is its own three points, so the collision mesh is just the points in order.
-			var indices = new List<int>( points.Count );
-			for ( int i = 0; i < points.Count; i++ ) indices.Add( i );
-			builder.AddCollisionMesh( points, indices );
-
-			var model = builder.Create();
-			_world = model;
-			var collider = world.AddComponent<ModelCollider>();
-			collider.Model = model;
-			collider.Static = true;
-
-			// Drawn a room at a time, so that each room's lights can go up and down on their own as
-			// the level's scripts turn them (roomSetLightOp); the whole level is still one solid.
-			int drawn = 0;
-			foreach ( var room in level.RoomParts.Keys.OrderBy( n => n ) )
-			{
-				string roomName = $"{Host.Ident}/maps/{stage.Name}/room{room}.vmdl";
-				var roomMeshes = ModelBuilding.Meshes( Host, roomName, level.RoomModel( room ), ModelBuilding.Inches, true, level: true );
-				if ( roomMeshes.Count == 0 ) continue;
-				var roomBuilder = Model.Builder.WithName( roomName );
-				roomBuilder.AddBone( ModelBuilding.JointName( 0 ), Vector3.Zero, Rotation.Identity, null );
-				foreach ( var mesh in roomMeshes ) roomBuilder.AddMesh( mesh );
-				var roomObject = new GameObject( world, true, $"room {room}" ) { IsStatic = true };
-				roomObject.AddComponent<ModelRenderer>().Model = roomBuilder.Create();
-				roomObject.AddComponent<PdRoom>().Number = room;
-				drawn++;
-			}
-			if ( drawn == 0 ) world.AddComponent<ModelRenderer>().Model = model;     // nothing apart: drawn whole, as before
-			else if ( level.Portals.Count > 0 )
-			{
-				var view = world.AddComponent<PdRoomView>();
-				view.GeometryFile = geometryFile;
-				view.TilesFile = Host.Rom.FindFile( $"bgdata/bg_{stage.Geometry}_tilesZ" );
-				view.Backdrop = stage.Backdrop;
-			}
-		}
-
-		var ambient = new GameObject( true, "ambient" ) { Parent = world };
-		ambient.AddComponent<AmbientLight>().Color = Color.White;
-		AddSky( world, environment );
-		AddPlanes( world, environment, points );
-
-		// NPCs find their way over a walkable-ground map, which a scene has to ask for.
-		Game.ActiveScene.NavMesh.IsEnabled = true;
+		// The game's own floors, from the level's collision tiles, for settling what it places.
+		int tilesFile = Host.Rom.FindFile( $"bgdata/bg_{stage.Geometry}_tilesZ" );
+		PdFloor floor = null;
+		try { if ( tilesFile >= 0 ) floor = PdFloor.FromTiles( Host.Rom.ReadFile( tilesFile ) ); }
+		catch ( InvalidDataException e ) { Log.Warning( $"{stage.Name}: {e.Message}" ); }
 
 		List<PdPad> pads = null;
 		byte[] setup = null;
@@ -193,6 +142,117 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 			Log.Warning( $"{stage.Name}: {e.Message}" );
 		}
 
+		if ( stage.Geometry == "lue" && floor is not null && setup is not null && pads is not null )
+		{
+			var leaves = PdSetup.ReadObjects( setup ).Where( o => o.Type == PdPlacedObject.Door && o.Pad >= 0 && o.Pad < pads.Count );
+			PdLiftShaft.Complete( level, floor, leaves.Select( o => pads[o.Pad] ) );
+		}
+
+		string worldName = $"{Host.Ident}/maps/{stage.Name}/world.vmdl";
+		var points = level.CollisionTriangles( stage.Geometry )
+			.Select( v => ModelBuilding.Point( v.X, v.Y, v.Z, ModelBuilding.Inches ) ).ToList();
+		var meshes = ModelBuilding.Meshes( Host, worldName, level.Geometry, ModelBuilding.Inches, true, level: true );
+
+		var world = new GameObject( true, stage.Title ) { IsStatic = true };
+
+		if ( meshes.Count > 0 )
+		{
+			var builder = Model.Builder.WithName( worldName );
+			builder.AddBone( ModelBuilding.JointName( 0 ), Vector3.Zero, Rotation.Identity, null );
+			foreach ( var mesh in meshes ) builder.AddMesh( mesh );
+
+			// Every triangle is its own three points, so the collision mesh is just the points in order.
+			var indices = new List<int>( points.Count );
+			for ( int i = 0; i < points.Count; i++ ) indices.Add( i );
+			if ( floor is not null )
+			{
+				if ( stage.Geometry is "sho" or "ame" or "lue" ) AddSafetyWalls( stage.Geometry, floor, points, indices );
+				CreateLadders( world, floor );
+			}
+			builder.AddCollisionMesh( points, indices );
+
+			var model = builder.Create();
+			_world = model;
+			var collider = world.AddComponent<ModelCollider>();
+			collider.Model = model;
+			collider.Static = true;
+
+			if ( stage.Geometry == "dam" )
+			{
+				// Pelagic II room 41. The docking basin has a rendered bottom
+				// but no playable floor or way back up. Follow the tile edges
+				// in world inches and leave the walkways and stairs open.
+				void Rim( float x0, float y0, float x1, float y1 )
+				{
+					var edge = new GameObject( true, "Dock edge" ) { Parent = world, IsStatic = true };
+					edge.WorldPosition = new Vector3( (x0 + x1) / 2, (y0 + y1) / 2, 47 );
+					edge.AddComponent<BoxCollider>().Scale = new Vector3(
+						System.MathF.Abs( x1 - x0 ) + 2, System.MathF.Abs( y1 - y0 ) + 2, 80 );
+				}
+				Rim( -224, -1919, 148, -1919 );
+				Rim( 148, -1919, 148, -2373 );
+				Rim( -224, -1919, -224, -2290 );
+				Rim( -224, -2290, -297, -2290 );
+			}
+
+			// Drawn a room at a time, so that each room's lights can go up and down on their own as
+			// the level's scripts turn them (roomSetLightOp); the whole level is still one solid.
+			int drawn = 0;
+			var skyline = stage.Geometry == "ame" ? new PdModel { Joints = level.Geometry.Joints } : null;
+			foreach ( var room in level.RoomParts.Keys.OrderBy( n => n ) )
+			{
+				string roomName = $"{Host.Ident}/maps/{stage.Name}/room{room}.vmdl";
+				var renderRoom = level.RoomModel( room );
+				if ( skyline is not null ) PdLevel.SeparateSkyline( room, renderRoom, skyline );
+				if ( stage.Geometry == "pam" && room is 80 or 86 or 87 or 88 or 89 )
+					PdLevel.IlluminatePassage( renderRoom );
+				var roomMeshes = ModelBuilding.Meshes( Host, roomName, renderRoom, ModelBuilding.Inches, true, level: true );
+				if ( roomMeshes.Count == 0 ) continue;
+				var roomBuilder = Model.Builder.WithName( roomName );
+				roomBuilder.AddBone( ModelBuilding.JointName( 0 ), Vector3.Zero, Rotation.Identity, null );
+				foreach ( var mesh in roomMeshes ) roomBuilder.AddMesh( mesh );
+				bool horizon = renderRoom.Meshes.All( m => m.Surface == PdSurface.NoDepth );
+				var roomObject = new GameObject( world, true, $"room {room}" ) { IsStatic = !horizon };
+				roomObject.AddComponent<ModelRenderer>().Model = roomBuilder.Create();
+				var piece = roomObject.AddComponent<PdRoom>();
+				piece.Number = room;
+				piece.Horizon = horizon;
+				drawn++;
+			}
+			if ( drawn == 0 ) world.AddComponent<ModelRenderer>().Model = model;     // nothing apart: drawn whole, as before
+			else if ( level.Portals.Count > 0 )
+			{
+				var view = world.AddComponent<PdRoomView>();
+				view.GeometryFile = geometryFile;
+				view.Atrium = stage.Geometry == "dish";
+				view.TilesFile = tilesFile;
+				view.Backdrop = stage.Backdrop;
+				if ( skyline is not null && skyline.Meshes.Count > 0 )
+				{
+					string name = $"{Host.Ident}/maps/{stage.Name}/skyline.vmdl";
+					var city = Model.Builder.WithName( name );
+					city.AddBone( ModelBuilding.JointName( 0 ), Vector3.Zero, Rotation.Identity, null );
+					foreach ( var mesh in ModelBuilding.Meshes( Host, name, skyline, ModelBuilding.Inches, true, level: true ) ) city.AddMesh( mesh );
+					var surroundings = new GameObject( world, true, "Skyline" ) { IsStatic = true };
+					view.Skyline = surroundings.AddComponent<ModelRenderer>();
+					view.Skyline.Model = city.Create();
+				}
+				view.OpenDeck = stage.Geometry is "sho" or "cryp";
+				if ( stage.Geometry == "azt" ) world.AddComponent<PdSnowSlopes>();
+				bool catchVoid = stage.Geometry is "cave" or "sho" or "cryp";
+				if ( catchVoid || floor?.HasPits == true )
+					world.AddComponent<PdLedgeRecovery>().CatchVoid = catchVoid;
+			}
+		}
+
+		var ambient = new GameObject( true, "ambient" ) { Parent = world };
+		ambient.AddComponent<AmbientLight>().Color = Color.White;
+		AddSky( world, environment );
+		AddPlanes( world, environment, points );
+
+		// NPCs find their way over a walkable-ground map, which a scene has to ask for.
+		Game.ActiveScene.NavMesh.IsEnabled = true;
+
 		// The level's scripts are run by a director that reads them from the ROM when the level starts.
 		var director = world.AddComponent<PdDirector>();
 		director.Stage = stage.Name;
@@ -200,15 +260,84 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 		director.PadsFile = padsFile;
 		director.GeometryFile = geometryFile;
 
-		if ( !AddStart( world, pads, setup ) ) AddSpawn( world, points );
-		// The game's own floors, from the level's collision tiles, for settling what it places.
-		int tilesFile = Host.Rom.FindFile( $"bgdata/bg_{stage.Geometry}_tilesZ" );
-		PdFloor floor = null;
-		try { if ( tilesFile >= 0 ) floor = PdFloor.FromTiles( Host.Rom.ReadFile( tilesFile ) ); }
-		catch ( InvalidDataException e ) { Log.Warning( $"{stage.Name}: {e.Message}" ); }
 		PdShaded.Floor = floor;
-		PlaceObjects( world, floor );
-		if ( pads is not null && setup is not null ) PlacePeople( world, pads, setup );
+		if ( !AddStart( world, pads, setup, floor ) ) AddSpawn( world, points );
+		PlaceObjects( world, floor, level );
+		if ( pads is not null && setup is not null ) PlacePeople( world, pads, setup, floor );
+	}
+
+	// The decorative rock faces in the ruins meet in a V, below the path.
+	// The upper dataDyne walkway also has non-rendered side walls over
+	// the shaft. Use its original faces, leaving the two lift entrances clear.
+	static void AddSafetyWalls( string geometry, PdFloor floor, List<Vector3> points, List<int> indices )
+	{
+		foreach ( var wall in floor.Barriers )
+		{
+			if ( geometry == "ame" )
+			{
+				if ( wall.Room != 99 || wall.Flags != 4 ) continue;
+			}
+			else if ( geometry == "lue" )
+			{
+				// The double ring of containment pods has open shafts under the movable pods.
+				if ( wall.Room is < 250 or > 265 || wall.Flags != 4 ) continue;
+			}
+			else if ( wall.Room != 66 || wall.MinX < -3220 || wall.MaxX > -3000 || wall.Top < 50 ) continue;
+			int first = points.Count;
+			for ( int i = 0; i < wall.X.Length; i++ )
+				points.Add( ModelBuilding.Point( wall.X[i], wall.Y[i], wall.Z[i], ModelBuilding.Inches ) );
+			for ( int i = 2; i < wall.X.Length; i++ )
+			{
+				indices.Add( first ); indices.Add( first + i - 1 ); indices.Add( first + i );
+				indices.Add( first ); indices.Add( first + i ); indices.Add( first + i - 1 );
+			}
+		}
+	}
+
+	// MoveModeLadder expects an oriented box trigger tagged ladder. Fit the
+	// horizontal span to the face itself, including ladders on diagonal walls.
+	static void CreateLadders( GameObject world, PdFloor floor )
+	{
+		foreach ( var face in floor.Climbs )
+		{
+			Vector3 a = default, b = default;
+			bool steps = face.SteepSteps;
+			float length = 0;
+			for ( int i = 0; i < face.X.Length; i++ )
+			{
+				var u = ModelBuilding.Point( face.X[i], 0, face.Z[i], ModelBuilding.Inches );
+				for ( int j = 0; j < i; j++ )
+				{
+					if ( steps && (face.Top - face.Y[i] >= 4 || face.Top - face.Y[j] >= 4) ) continue;
+					var v = ModelBuilding.Point( face.X[j], 0, face.Z[j], ModelBuilding.Inches );
+					if ( u.Distance( v ) > length ) (a, b, length) = (u, v, u.Distance( v ));
+				}
+			}
+			if ( length < 1 ) continue;
+			var go = new GameObject( world, true, $"Ladder {face.Room}" ) { IsStatic = true };
+			// The collision tile can end below the rim of a drain. Keep the player
+			// attached until their feet have cleared the lip and they can step off.
+			const float clearance = 14;
+			go.WorldPosition = (a + b) * 0.5f + Vector3.Up * (((face.Top + face.Bottom) * ModelBuilding.Inches + clearance) * 0.5f);
+			go.WorldRotation = Rotation.LookAt( Vector3.Cross( (b - a).Normal, Vector3.Up ) );
+			go.Tags.Add( "ladder" );
+			var trigger = go.AddComponent<BoxCollider>();
+			trigger.IsTrigger = true;
+			float depth = 18;
+			if ( steps )
+			{
+				Vector3 centre = default;
+				for ( int i = 0; i < 4; i++ )
+					centre += ModelBuilding.Point( face.X[i], 0, face.Z[i], ModelBuilding.Inches / 4 );
+				var offset = centre - (a + b) * 0.5f;
+				go.WorldPosition += offset * 0.2f;
+				go.WorldRotation = Rotation.LookAt( offset.Normal );
+				// MoveModeLadder uses the narrow axis as its normal. Keep the
+				// trigger centred near the lip so stepping off releases the player.
+				depth = System.MathF.Min( length * 0.8f, depth + offset.Length * 2 );
+			}
+			trigger.Scale = new Vector3( depth, length, (face.Top - face.Bottom) * ModelBuilding.Inches + clearance );
+		}
 	}
 
 	/// <summary>
@@ -238,7 +367,9 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 		var fog = sky.AddComponent<Fog>();
 		fog.Mode = Sandbox.Rendering.FogMode.Distance;
 		fog.DistanceRange = new Vector2( environment.FogStartDistance, environment.FogEndDistance ) * ModelBuilding.Inches;
-		fog.Color = colour;
+		// Fully fogged geometry must match the background at the horizon.
+		var (r, g, b) = environment.LinearSky;
+		fog.Color = new Color( r, g, b );
 	}
 
 	/// <summary>The game's three sky and water textures (g_TcSkyWaterConfigs): number and width.</summary>
@@ -317,15 +448,10 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 		go.AddComponent<PdSkyScroll>().TextureSize = size;
 	}
 
-	/// <summary>One of the game's sounds as an event, by the game's name for it; null for none.</summary>
-	/// <summary>
-	/// Something a character carries (OBJFLAG_ASSIGNEDTOCHR, its pad naming the character): built
-	/// hidden, to be dropped where that character dies. Only what the player could pick up from
-	/// there is built; carried guns are the guards' own sidearms.
-	/// </summary>
-	void Carried( GameObject world, PdPlacedObject placed, IReadOnlyList<PdModelEntry> table )
+	/// <summary>Build carried items and script-controlled props hidden until
+	/// their owner drops them or their script supplies a world position.</summary>
+	void Deferred( GameObject world, PdPlacedObject placed, IReadOnlyList<PdModelEntry> table, bool held )
 	{
-		if ( placed.Type == PdPickup.Weapon || !PdPickup.Collectable( placed.Type, placed.Flags ) ) return;
 		if ( placed.Model < 0 || placed.Model >= table.Count ) return;
 		int file = table[placed.Model].File;
 		if ( Host.ModelPath( file ) is not { } path || Model.Load( path ) is not { IsError: false } model ) return;
@@ -334,8 +460,26 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 		var go = new GameObject( false, Host.Rom.FileName( file ) ) { Parent = world };
 		go.WorldScale = table[placed.Model].Scale * placed.ExtraScale / built;
 		var thing = go.AddComponent<PdThing>();
-		(thing.Index, thing.Kind, thing.Pad, thing.ObjectFlags, thing.KeyFlags, thing.HeldBy) = (placed.Index, placed.Type, -1, placed.Flags, placed.KeyFlags, placed.Pad);
-		go.AddComponent<ModelRenderer>().Model = model;
+		(thing.Index, thing.Kind, thing.Pad, thing.ObjectFlags, thing.KeyFlags, thing.HeldBy) = (placed.Index, placed.Type, -1, placed.Flags, placed.KeyFlags, held ? placed.Pad : -1);
+		thing.ModelFile = file;
+		thing.WeaponNumber = placed.WeaponNumber;
+		thing.PickupText = placed.PickupText;
+		thing.Health = placed.Health;
+		thing.ObjectFlags2 = placed.Flags2;
+		thing.ObjectFlags3 = placed.Flags3;
+		thing.AwaitingPlacement = !held;
+		var renderer = go.AddComponent<ModelRenderer>();
+		renderer.Model = model;
+		renderer.Enabled = (placed.Flags2 & 0x80000) == 0;
+		// A script can supply the first position through an animation.
+		// Give the activated object a usable surface, as for fixed props.
+		if ( !held && placed.Type == 3 )
+		{
+			var collider = go.AddComponent<ModelCollider>();
+			collider.Model = model;
+			collider.Static = false;
+			collider.Enabled = PdPlacedObject.SolidProp( placed.Type, placed.Flags, placed.Flags2 );
+		}
 	}
 
 	SoundEvent DoorSound( int name )
@@ -354,7 +498,7 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 	}
 
 	/// <summary>The player's start as the level's own intro list gives it. False if it gives none.</summary>
-	bool AddStart( GameObject world, List<PdPad> pads, byte[] setup )
+	bool AddStart( GameObject world, List<PdPad> pads, byte[] setup, PdFloor floor )
 	{
 		if ( pads is null || setup is null ) return false;
 
@@ -362,7 +506,30 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 		foreach ( int number in PdSetup.ReadIntro( setup ).StartPads )
 		{
 			if ( number < 0 || number >= pads.Count ) continue;
-			var (position, facing) = At( pads[number] );
+			var pad = pads[number];
+			var (position, facing) = At( pad );
+			// Intro pads can be at torso height. Land on the same room's floor before adding clearance.
+			if ( floor?.Below( pad.X, pad.Y + 4, pad.Z, pad.Room ) is { } ground &&
+				pad.Y - ground.Y is >= -4 and <= 180 )
+				position = ModelBuilding.Point( pad.X, ground.Y, pad.Z, ModelBuilding.Inches );
+			// Pipes has a tight corner at pad 5. Centre the player in room 38,
+			// with space to turn towards either opening on the same tile.
+			if ( stage.Name == "mp_pipes" && pad.X == -2480 && pad.Z == -2539 &&
+				floor?.Below( -2440, pad.Y + 5, -2539, 38 ) is { } corner &&
+				System.MathF.Abs( corner.Y - position.z / ModelBuilding.Inches ) < 5 )
+				position = ModelBuilding.Point( -2440, corner.Y, -2539, ModelBuilding.Inches );
+			// The Air Force One intro assigns an NPC to the player's exact pad.
+			// Move along the corridor only when a nearby tile confirms the same floor.
+			if ( stage.Name == "airforceone" && floor is not null )
+			{
+				foreach ( float distance in new[] { 120f, -120f, 90f, -90f } )
+				{
+					float x = pad.X + distance * pad.LookX, z = pad.Z + distance * pad.LookZ;
+					if ( floor.Below( x, pad.Y + 5, z, pad.Room ) is not { } tile || System.MathF.Abs( tile.Y - position.z / ModelBuilding.Inches ) > 15 ) continue;
+					position = ModelBuilding.Point( x, tile.Y, z, ModelBuilding.Inches );
+					break;
+				}
+			}
 			var spawn = new GameObject( true, "start" ) { Parent = world };
 			spawn.WorldPosition = position + Vector3.Up * 4;
 			spawn.WorldRotation = facing;
@@ -377,7 +544,7 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 	/// The characters the level places, as NPCs: the body and head its record names, standing on
 	/// its pad. Each carries its number and the id of its script, which is what runs it.
 	/// </summary>
-	void PlacePeople( GameObject world, List<PdPad> pads, byte[] setup )
+	void PlacePeople( GameObject world, List<PdPad> pads, byte[] setup, PdFloor floor )
 	{
 		var bodies = Host.Bodies;
 		var guns = PdSetup.ReadHeldWeapons( setup );
@@ -394,7 +561,11 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 
 			int body = bodies[person.Body].File;
 			int head = person.Head >= 0 && person.Head < bodies.Count ? bodies[person.Head].File : 0;
-			var (position, facing) = At( pads[person.Pad] );
+			var pad = pads[person.Pad];
+			var (position, facing) = At( pad );
+			if ( Host.Rom.FileName( body ) is not ("CeyespyZ" or "CchicrobZ" or "CdrcarrollZ") &&
+				floor?.StandingY( pad.X, pad.Y, pad.Z, pad.Room ) is float ground )
+				position = position.WithZ( (ground + 1) * ModelBuilding.Inches );
 
 			var go = new GameObject( true, $"{Host.Rom.FileName( body )} {person.Number}" ) { Parent = world };
 			go.WorldPosition = position;
@@ -417,6 +588,7 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 				guard.Body.Gun = held;
 				// Dropped where the guard dies, as the gun the player can pick up (chrDropItems).
 				guard.DropsGun = Host.GunPrefabPath( table[row].File );
+				guard.GunNumber = Host.WeaponFiles.FirstOrDefault( entry => entry.Value == table[row].File ).Key;
 
 				// Its flash when the guard fires it, at the points the gun's own model gives.
 				try
@@ -434,9 +606,13 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 			guard.Placed = true;
 			guard.Number = person.Number;
 			guard.Script = person.Script;
+			guard.IsCamSpy = person.Body == 0x6c;
 			guard.Team = person.Team;
 			guard.Squadron = person.Squadron;
 			guard.NaturalAnim = person.NaturalAnim;
+			guard.VerticalAngle = person.VerticalAngle;
+			guard.TeamScanDistance = person.TeamScanDistance;
+			guard.Chair = person.Chair;
 			if ( person.ViewDistance > 0 ) guard.ViewDistance = person.ViewDistance;
 			if ( person.HearScale > 0 ) guard.HearScale = person.HearScale;
 			placed++;
@@ -471,16 +647,19 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 	/// </summary>
 	public const int FullBrightness = 255;
 
-	void PlaceObjects( GameObject world, PdFloor floor )
+	void PlaceObjects( GameObject world, PdFloor floor, PdLevel level )
 	{
 		if ( padsFile < 0 || setupFile < 0 ) return;
 
 		List<PdPad> pads;
 		List<PdPlacedObject> objects;
+		HashSet<int> tagged;
 		try
 		{
 			pads = PdPads.Read( Host.Rom.ReadFile( padsFile ) );
-			objects = PdSetup.ReadObjects( Host.Rom.ReadFile( setupFile ) );
+			var setup = Host.Rom.ReadFile( setupFile );
+			objects = PdSetup.ReadObjects( setup );
+			tagged = new HashSet<int>( PdSetup.ReadTags( setup ).Values );
 		}
 		catch ( InvalidDataException e )
 		{
@@ -494,13 +673,38 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 		int put = 0, missing = 0;
 		var doors = new Dictionary<int, PdDoorMover>();
 		var partners = new List<(PdDoorMover Door, int Other)>();
-		var lifts = new List<(PdLiftMover Lift, PdLift Record)>();
+		var alternate = PdSetup.ReadScenery( Host.Rom.ReadFile( setupFile ) )
+			.Where( link => link.Broken >= 0 ).Select( link => link.Broken ).ToHashSet();
+		var lifts = new Dictionary<int, PdLiftMover>();
+		var escalators = new Dictionary<int, PdEscalatorMover>();
+		bool multiplayer = stage.Name.StartsWith( "mp_" );
+		PdWeapon slotGun = null;
+		var gates = PdLift.Gates( objects );
 		foreach ( var placed in objects )
 		{
-			if ( (placed.Flags & PdPlacedObject.HeldByCharacter) != 0 ) { Carried( world, placed, table ); continue; }
-			if ( (placed.Flags & elsewhere) != 0 || placed.Pad < 0 || placed.Pad >= pads.Count ) continue;
-			if ( placed.Model < 0 || placed.Model >= table.Count ) continue;
 			if ( placed.LeftOutOf( System.Math.Clamp( PdGun.Difficulty, 0, 2 ) ) ) continue;
+			if ( multiplayer && placed.Type == PdPickup.Weapon && placed.WeaponNumber is >= 240 and <= 249 )
+			{
+				int weapon = PdEquipment.WeaponSlot( placed.WeaponNumber, true );
+				if ( !Host.WeaponFiles.TryGetValue( weapon, out int gunFile ) &&
+					!Host.WeaponFiles.TryGetValue( weapon = 2, out gunFile ) ) continue;
+				if ( !Host.Weapons.TryGetValue( weapon, out slotGun ) ) continue;
+				placed.WeaponNumber = weapon;
+				placed.Model = -1;
+				for ( int i = 0; i < table.Count; i++ )
+					if ( table[i].File == gunFile ) { placed.Model = i; break; }
+			}
+			else if ( multiplayer && placed.Type == PdPickup.MultiAmmoCrate && slotGun is { AmmoKind: > 0 } )
+				placed.Ammo = new() { [slotGun.AmmoKind] = System.Math.Max( slotGun.ClipSize, 1 ) };
+			if ( placed.Model < 0 || placed.Model >= table.Count ) continue;
+			if ( (placed.Flags & elsewhere) != 0 || placed.Pad < 0 || placed.Pad >= pads.Count )
+			{
+				// Scripts can still give, move or enable a tagged prop without a start pad.
+				bool held = (placed.Flags & PdPlacedObject.HeldByCharacter) != 0;
+				if ( tagged.Contains( placed.Index ) || (held && placed.Type != PdPickup.Weapon && PdPickup.Collectable( placed.Type, placed.Flags )) )
+					Deferred( world, placed, table, held );
+				continue;
+			}
 
 			var pad = pads[placed.Pad];
 
@@ -523,14 +727,16 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 			// What it is shaded by: the floor it stands on, or for anything not dropped the floor below it.
 			var under = landed ?? floor?.Below( m[9], m[10], m[11], pad.Room );
 			var shade = PdShade.Of( under?.Colour ?? 0x0fff, placed.Flags, FullBrightness );
-			floor?.AddPlaced( m, bounds );
+			bool step = placed.Type == PdPickup.EscalatorStep;
+			if ( !step && !alternate.Contains( placed.Index ) && (placed.Flags2 & 0x80000) == 0 ) floor?.AddPlaced( m, bounds );
 
 			var forward = ModelBuilding.Point( m[6], m[7], m[8], 1 );
 			var left = ModelBuilding.Point( m[0], m[1], m[2], 1 );
 			var up = ModelBuilding.Point( m[3], m[4], m[5], 1 );
 			if ( forward.Length < 0.0001f || up.Length < 0.0001f || left.Length < 0.0001f ) continue;
 
-			var go = new GameObject( true, Host.Rom.FileName( file ) ) { Parent = world, IsStatic = placed.Opens is null && placed.Lift is null && placed.Type != PdPlacedObject.HovercarType };
+			bool movable = (placed.Flags3 & 3) != 0 && placed.Type is 3 or 0x35;
+			var go = new GameObject( true, Host.Rom.FileName( file ) ) { Parent = world, IsStatic = !step && !movable && placed.Opens is null && placed.Lift is null && !PdPlacedObject.IsVehicle( placed.Type ) };
 			go.WorldPosition = ModelBuilding.Point( m[9], m[10], m[11], ModelBuilding.Inches );
 			go.WorldRotation = Rotation.LookAt( forward.Normal, up.Normal );
 			go.WorldScale = new Vector3( forward.Length, left.Length, up.Length ) / built;
@@ -538,41 +744,100 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 			// What scripts need to know about it, found through the tags that number objects.
 			var thing = go.AddComponent<PdThing>();
 			thing.Index = placed.Index;
-			if ( placed.Type == PdPlacedObject.HovercarType && placed.Script >= 0 )
+			if ( PdPlacedObject.IsVehicle( placed.Type ) && placed.Script >= 0 )
 			{
 				var car = go.AddComponent<PdHovercar>();
-				(car.Script, car.Hoverbot) = (placed.Script, (placed.Flags & PdPlacedObject.Hoverbot) != 0);
+				if ( placed.Type == PdPlacedObject.Chopper )
+				{
+					car.ModelScale = built;
+					var joints = PdModelReader.Read( Host.Rom.ReadFile( file ), _ => (0, 0) ).Joints;
+					if ( joints.FirstOrDefault( j => j.Number == 1 ) is { } joint )
+					{
+						// The interceptor's gun uses a fixed 0.1 scale regardless of the body size.
+						var gun = PdChopper.Barrel( joint, placed.Model == 0x128 ? 0.1f / go.WorldScale.x : built );
+						car.Barrel = new Vector3( gun.X, gun.Y, gun.Z ) * ModelBuilding.Inches;
+					}
+				}
+				(car.Script, car.Hoverbot) = (placed.Script, placed.Type == PdPlacedObject.HovercarType && (placed.Flags & PdPlacedObject.Hoverbot) != 0);
 			}
 			thing.Kind = placed.Type;
 			thing.Pad = placed.Pad;
 			thing.ObjectFlags = placed.Flags;
+			thing.ModelFile = file;
+			thing.WeaponNumber = placed.WeaponNumber;
+			thing.PickupText = placed.PickupText;
+			thing.ObjectFlags2 = placed.Flags2;
+			thing.ObjectFlags3 = placed.Flags3;
 			thing.KeyFlags = placed.KeyFlags;
+			thing.Ammo = placed.Ammo;
+			thing.Shield = placed.Shield;
+			thing.Health = placed.Health;
 
 			var shown = go.AddComponent<ModelRenderer>();
 			shown.Model = model;
+			if ( placed.MonitorPrograms is { } programs ) go.AddComponent<PdMonitor>().Programs = programs.ToList();
+			if ( (placed.Flags2 & 0x80000) != 0 ) shown.Enabled = false;
+			if ( alternate.Contains( placed.Index ) ) go.Enabled = false;
 			// The game draws a flipped door with its front faces culled (objRender, DOORFLAG_FLIP).
 			if ( placed.Opens is { Flip: true } && Host.FlippedModelPath( file ) is { } flippedPath && Model.Load( flippedPath ) is { IsError: false } flipped )
 				shown.Model = flipped;
 			var look = go.AddComponent<PdLook>();
 			look.Shade = new Vector4( shade.R, shade.G, shade.B, shade.A ) / 255f;
-			(look.FloorColour, look.ObjectFlags, look.Room) = (under?.Colour ?? 0x0fff, placed.Flags, pad.Room);
-			var collider = go.AddComponent<ModelCollider>();
-			collider.Model = model;
-			collider.Static = true;
+			(look.FloorColour, look.ObjectFlags, look.Room) = (under?.Colour ?? 0x0fff, placed.Flags, level.PadRoom( pad, floor ));
+			if ( step )
+			{
+				int offset = (placed.Flags & PdEscalator.AlignedZ) != 0 ? PdRomLayout.EscalatorZOffset : PdRomLayout.EscalatorXOffset;
+				if ( !escalators.TryGetValue( offset, out var belt ) && PdEscalator.Read( Host.Rom.DataSegment, offset ) is { } flight )
+				{
+					belt = new GameObject( world, true, "Escalator" ).AddComponent<PdEscalatorMover>();
+					belt.Build( flight, offset, model.Bounds.Size.y * go.WorldScale.y, model.Bounds.Maxs.z * go.WorldScale.z );
+					escalators.Add( offset, belt );
+				}
+				if ( belt is not null )
+				{
+					belt.Add( go );
+					put++;
+					continue;
+				}
+			}
+
+			// A thin lift deck must have a solid upper surface. The display
+			// mesh can be one-sided, leaving a rider standing on its underside.
+			// Preserve the original mesh for enclosed cars and irregular platforms.
+			var extent = shown.Bounds.Size;
+			if ( placed.Model == 176 && placed.MonitorPrograms is not null ||
+				(placed.Lift is not null && PdLift.SolidDeck( extent.x, extent.y, extent.z )) ||
+				(placed.Opens is not null && gates.ContainsKey( placed.Index )) )
+			{
+				var deck = go.AddComponent<BoxCollider>();
+				deck.Scale = model.Bounds.Size;
+				deck.Center = model.Bounds.Center;
+				deck.Static = go.IsStatic;
+			}
+			else
+			{
+				var collider = go.AddComponent<ModelCollider>();
+				collider.Model = model;
+				collider.Static = !movable && placed.Lift is null && !PdPlacedObject.IsVehicle( placed.Type );
+				collider.Enabled = PdPlacedObject.SolidProp( placed.Type, placed.Flags, placed.Flags2 );
+			}
+			if ( movable ) go.AddComponent<PdMovable>().HoverHeight = placed.HoverHeight * ModelBuilding.Inches;
 			put++;
 
-			if ( placed.Opens is { } record && record.Kind is PdDoor.Slides or PdDoor.Rises or PdDoor.Swings )
+			if ( placed.Opens is { } record && record.Kind is PdDoor.Slides or PdDoor.Rises or PdDoor.Swings or PdDoor.Hull or PdDoor.Laser )
 			{
 				var motion = PdDoorMotion.Of( pad, record, placed.Flags );
 				var door = go.AddComponent<PdDoorMover>();
 				door.Swings = motion.Swings;
+				door.Laser = record.Kind == PdDoor.Laser;
+				door.TwoWay = (placed.Flags & PdDoorMotion.TwoWay) != 0;
 				door.Travel = ModelBuilding.Point( motion.Travel[0], motion.Travel[1], motion.Travel[2], ModelBuilding.Inches );
 				door.Hinge = ModelBuilding.Point( motion.Hinge[0], motion.Hinge[1], motion.Hinge[2], ModelBuilding.Inches );
 				door.Axis = ModelBuilding.Point( motion.Axis[0], motion.Axis[1], motion.Axis[2], 1 ).Normal;
 				door.Sign = motion.Sign;
 
 				// A few records carry numbers no door could mean; kept within what one could.
-				door.MaxFrac = motion.Swings ? System.Math.Clamp( record.MaxFrac, 10, 170 ) : System.Math.Clamp( record.MaxFrac, 0.1f, 1 );
+				door.MaxFrac = door.Laser ? 1 : motion.Swings ? System.Math.Clamp( record.MaxFrac, 10, 170 ) : System.Math.Clamp( record.MaxFrac, 0.1f, 1 );
 				door.Speed = System.Math.Clamp( record.SpeedPerSecond, 0, motion.Swings ? 720 : 8 );
 				door.Accel = System.Math.Max( record.AccelPerSecond, 0 );
 				door.Automatic = record.Automatic;
@@ -593,6 +858,20 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 			if ( placed.Lift is { } liftRecord && liftRecord.Stops[0] >= 0 && liftRecord.Stops[0] < pads.Count )
 			{
 				var lift = go.AddComponent<PdLiftMover>();
+				// The inclined tram's passenger deck sits above its undercarriage.
+				// A thin floor keeps riders on that plane while the mesh still
+				// supplies the sides of the car.
+				if ( Host.ReadBounds( file ).Deck is { } ride && ride[2] == ride[3] &&
+					ride[2] > 0 && bounds != null && ride[2] < bounds[3] )
+				{
+					float scale = built * ModelBuilding.Inches;
+					float thickness = 5f / go.WorldScale.z;
+					var surface = go.AddComponent<BoxCollider>();
+					surface.Static = false;
+					surface.Scale = new Vector3( (ride[5] - ride[4]) * scale, (ride[1] - ride[0]) * scale, thickness );
+					surface.Center = ModelBuilding.Point( (ride[0] + ride[1]) * 0.5f, ride[2],
+						(ride[4] + ride[5]) * 0.5f, scale ) - Vector3.Up * (thickness * 0.5f);
+				}
 				var first = pads[liftRecord.Stops[0]];
 				var origin = ModelBuilding.Point( first.X, first.Y, first.Z, ModelBuilding.Inches );
 				for ( int i = 0; i < 4; i++ )
@@ -607,17 +886,73 @@ internal sealed class LevelLoader( Stage stage, int geometryFile, int padsFile, 
 				lift.MostSpeed = liftRecord.MostSpeed;
 				foreach ( int name in PdDoorSounds.Opening( liftRecord.SoundKind ) ) lift.SetOffSounds.Add( DoorSound( name ) );
 				lift.ArriveSound = DoorSound( PdDoorSounds.Opened( liftRecord.SoundKind ) );
-				lifts.Add( (lift, liftRecord) );
+				lifts[placed.Index] = lift;
 			}
 		}
 
 		foreach ( var (door, other) in partners )
 			if ( doors.TryGetValue( other, out var partner ) ) door.Partner = partner;
-		foreach ( var (lift, record) in lifts )
-			for ( int i = 0; i < 4; i++ )
-				if ( record.Doors[i] >= 0 && doors.TryGetValue( record.Doors[i], out var liftDoor ) )
-					(lift.Doors[i], liftDoor.Lift, liftDoor.LiftStop) = (liftDoor, lift, i);
+		foreach ( var (index, landing) in gates )
+			if ( doors.TryGetValue( index, out var gate ) && lifts.TryGetValue( landing.Car, out var lift ) )
+			{
+				lift.Doors[landing.Stop] ??= gate;
+				(gate.Lift, gate.LiftStop) = (lift, landing.Stop);
+			}
 
 		Log.Info( $"{stage.Name}: placed {put} of {objects.Count} objects; {missing} had no model that would load; {doors.Count} doors open, {lifts.Count} lifts" );
+	}
+}
+
+/// <summary>Some levels include collision on distant scenery below their playable ledges.</summary>
+public sealed class PdLedgeRecovery : Component
+{
+	[Property] public bool CatchVoid { get; set; }
+	readonly Dictionary<System.Guid, Vector3> _safe = new();
+	readonly Dictionary<System.Guid, Vector3> _start = new();
+
+	protected override void OnFixedUpdate()
+	{
+		if ( GetComponent<PdRoomView>()?.Floors is not { } floors ) return;
+		foreach ( var player in Scene.GetAllComponents<PlayerController>() )
+		{
+			if ( player.IsProxy || !player.Body.IsValid() ) continue;
+			var p = player.WorldPosition;
+			var id = player.GameObject.Id;
+			var at = p / ModelBuilding.Inches;
+			// Ignore the decorative ground mesh. A real lower floor, even far
+			// below a ledge, is a valid destination and must stay accessible.
+			var below = floors.Below( at.y, at.z + 45, at.x );
+			if ( below is { Pit: false } tile )
+			{
+				if ( player.IsOnGround && System.MathF.Abs( at.z - tile.Y ) <= 45 &&
+					player.GroundNormal.z > 0.85f )
+				{
+					_start.TryAdd( id, p );
+					_safe[id] = p;
+				}
+				continue;
+			}
+			if ( !CatchVoid && below is null ) continue;
+			bool climbing = player.GetComponent<Sandbox.Movement.MoveModeLadder>() is { } ladder && ladder.ClimbingObject.IsValid();
+			if ( below is { Pit: true } pit )
+			{
+				// An elevator landing can span a pit. The distance the
+				// lift travelled says nothing about contact with its floor.
+				if ( !pit.LethalAt( at.z, climbing ) ) continue;
+				if ( player.Components.GetInAncestorsOrSelf<IDamageable>() is { } pawn )
+				{
+					if ( pawn.Health > 0 )
+						pawn.OnDamage( new DamageInfo( pawn.MaxHealth + pawn.MaxArmour + 1, GameObject, GameObject ) { Position = p } );
+					if ( !player.IsValid() || pawn.Health <= 0 ) continue;
+				}
+			}
+			if ( climbing || !_safe.TryGetValue( id, out var last ) || p.z >= last.z - 120 ) continue;
+			// Modes without health still need a way out of a pit.
+			if ( below is { Pit: true } ) last = _safe[id] = _start[id];
+			player.Body.Velocity = Vector3.Zero;
+			player.WorldPosition = last + Vector3.Up * 2;
+			player.GameObject.Transform.ClearInterpolation();
+			Log.Info( $"Perfect Dark: returned from below the playable level to {last}" );
+		}
 	}
 }

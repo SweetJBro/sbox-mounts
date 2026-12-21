@@ -44,6 +44,7 @@ public sealed class PdActor
 
 	/// <summary>The script it is running (-1 for none) and how far into it, in bytes.</summary>
 	public int Script = -1, Offset;
+	internal PdScript Instructions;
 
 	/// <summary>Scripts to go to on "return", when shot, when aimed at, in the dark, and when the player dies. -1 for none.</summary>
 	public int ReturnScript = -1, ShotScript = -1, AimedAtScript = -1, DarkScript = -1, PlayerDeadScript = -1, PunchDodgeScript = -1;
@@ -56,7 +57,102 @@ public sealed class PdActor
 
 	public bool IsPlayer;
 
+	/// <summary>The device this player has switched on. A script can test either
+	/// player's scanner independently without transferring their inventory.</summary>
+	public int ActiveDevice = -1;
+	public bool Subdued;
+	public bool Respawning, SecondPlayer;
+	public const uint CloakFlag = 0x20000000;
+	public bool Cloaked => (HiddenFlags & CloakFlag) != 0 || IsPlayer && ActiveDevice == 49;
+
+	/// <summary>The cloak is one of the flags queried by the character's scripts.
+	/// The final operand requests the sound when the cloak switches.</summary>
+	public int SetCloak( bool cloaked, bool audible )
+	{
+		bool wasCloaked = Cloaked;
+		HiddenFlags = cloaked ? HiddenFlags | CloakFlag : HiddenFlags & ~CloakFlag;
+		return !audible ? 0 : cloaked ? 0x5b : wasCloaked ? 0x5c : 0;
+	}
+	public int SearchRoom = -1;
+
+	// The pad selects the entry effect. The script moves the actors with
+	// chr_move_to_pad while the view is white, then sends 0 to fade back.
+	public int TeleportPad { get; private set; }
+	float _teleportTime;
+	bool _entering;
+	public void SetTeleport( int pad, float now )
+	{
+		_entering = pad != 0;
+		if ( _entering ) TeleportPad = pad;
+		_teleportTime = now;
+	}
+
+	public float TeleportAlpha( float now )
+	{
+		if ( TeleportPad == 0 ) return 0;
+		float fade = Math.Clamp( (now - _teleportTime) * 4, 0, 1 );
+		return _entering ? fade : 1 - fade;
+	}
+
+	public bool TeleportWhite( float now ) => _entering && TeleportAlpha( now ) >= 1;
+
+	// chr_add_health subtracts from accumulated damage. It can put health
+	// well above the base value, even before chr_set_max_damage is called.
+	// Include the extra capacity in the engine maximum to avoid clamping.
+	float _extraHealth;
+	public (float Maximum, float Health) ChangeHealth( float maximum, float health, int value, bool add )
+	{
+		float damage = Math.Max( 0, maximum - health );
+		float next = add ? maximum + value : Math.Max( 1, value ) + _extraHealth;
+		if ( add ) _extraHealth += value;
+		return (next, Math.Max( 1, next - damage ));
+	}
+
+	// The engine includes armour in MaxHealth. The script sees damage
+	// relative to the underlying maximum, which can still be negative.
+	public bool HasArmour( float maximum, float health ) => health > maximum - _extraHealth;
+
+	public Func<(float Maximum, float Health, bool GunDropped, int Animation)> ShotState;
+	internal bool CanRunShotList()
+	{
+		if ( Shield > 0 ) return false;
+		if ( ShotState is null ) return true;
+		var state = ShotState();
+		// Leave the reaction pending while entering, holding or leaving
+		// the prone sniping pose. A lost gun also triggers a reaction.
+		return state.Animation is not (>= 0x269 and <= 0x26b)
+			&& (state.GunDropped || !HasArmour( state.Maximum, state.Health ));
+	}
+
+	// Script values use tenths. A permanent shield retains one full unit
+	// so the leader can enter the low-shield script without being killed.
+	float _shield;
+	public float Shield
+	{
+		get => _shield;
+		set => _shield = Math.Max( (HiddenFlags & 0x10000000u) != 0 ? 10 : 0, value );
+	}
+
+	public float Absorb( float damage )
+	{
+		if ( (ChrFlags & 0x10u) != 0 ) return 0;
+		if ( damage <= 0 || Shield <= 0 ) return damage;
+		Shield -= damage;
+		ChrFlags |= 0x02000000u;
+		// The hit belongs to the shield even if the damage exceeds it.
+		return 0;
+	}
+
 	public int Rand, Morale, Alertness, Team, Squadron;
+	public int Action, Orders;
+
+	// CHRCFLAG_KILLCOUNTABLE marks the personnel or enemies counted by
+	// if_kill_count_gt. This counter is independent of player kill credit.
+	public bool CountsAsCasualty => (ChrFlags & 0x00100000) != 0;
+
+	/// <summary>Walking against an ally marked CHRCFLAG_PUSHABLE moves them at half the player's speed.</summary>
+	public float PushStep( float travel ) => (ChrFlags & 0x01000000) != 0 && !Subdued && travel > 0 ? travel * 0.5f : 0;
+
 
 	/// <summary>How often it has been shot, and whether that has happened since a script last asked.</summary>
 	public int TimesShot;
@@ -66,7 +162,21 @@ public sealed class PdActor
 	public int Route = -1;
 
 	/// <summary>Three sets of flags scripts set and test by bit, and a fourth the game calls hidden.</summary>
-	public uint Flags0, Flags1, ChrFlags, HiddenFlags;
+	public uint Flags0, Flags1, HiddenFlags;
+	uint _chrFlags;
+	public Action<bool> VisibilityChanged;
+	public Action<int, int> Renumbered;
+	public uint ChrFlags
+	{
+		get => _chrFlags;
+		set
+		{
+			const uint hidden = 0x400;
+			uint changed = _chrFlags ^ value;
+			_chrFlags = value;
+			if ( (changed & hidden) != 0 ) VisibilityChanged?.Invoke( (value & hidden) == 0 );
+		}
+	}
 
 	/// <summary>Counted in ticks of a sixtieth of a second while running.</summary>
 	public float Timer;
@@ -74,12 +184,53 @@ public sealed class PdActor
 
 	/// <summary>A pad, a character and a target it has been told to remember: scripts name them "preset" and "target". -1 for none.</summary>
 	public int PadPreset = -1, PersonPreset = -1, Target = -1;
+	public const uint EverOnScreen = 0x8;
+	public PdActor Clone { get; private set; }
+
+	/// <summary>The reinforcement belongs to its source, independently of
+	/// subsequent preset, target and character number changes.</summary>
+	public void LinkClone( PdActor clone, int spawnFlags )
+	{
+		Clone = clone;
+		(clone.Flags0, clone.Flags1, clone.PadPreset) = (Flags0, Flags1, PadPreset);
+		(clone.Team, clone.Squadron) = (Team, Squadron);
+		if ( (spawnFlags & 0x1000) != 0 ) clone.ChrFlags |= 0x400;
+	}
 
 	/// <summary>The idle animation its setup gives it (packedchr's naturalanim).</summary>
-	public int NaturalAnim;
+	public int NaturalAnim, VerticalAngle, TeamScanDistance;
 
 	/// <summary>Settings scripts give a character that only the world acts on (how far it sees, how well it shoots), by command number.</summary>
 	public Dictionary<int, int> Settings = new();
+
+	float _shotProgress;
+
+	/// <summary>Campaign guards accumulate accuracy between bursts, even when
+	/// switching weapons. Only rounds with an unobstructed line count.</summary>
+	public bool AimAtPlayer( int weapon, bool automatic, float distanceCm, float angleDegrees, int difficulty, bool coop )
+	{
+		var limit = distanceCm switch
+		{
+			> 1600 => 1.074627f, > 800 => 2.155689f, > 400 => 4.285714f, > 200 => 8.571428f, _ => 14.4f
+		};
+		if ( MathF.Abs( angleDegrees ) >= limit ) return false;
+		if ( (HiddenFlags & 0x8000) == 0 )
+		{
+			Settings.TryGetValue( 0x009A, out int value );
+			int rating = unchecked((sbyte)value);
+			float taper = weapon switch { 4 or 5 => 600, 21 or 22 => 1200, _ => 300 };
+			float step = 0.16f * taper / Math.Max( taper, distanceCm );
+			step *= rating > 0 ? 1 + rating * 0.1f : Math.Max( 0, 100 + rating ) * 0.01f;
+			step *= coop ? difficulty switch { 0 => 0.6f, 1 => 0.75f, _ => 1.5f }
+				: difficulty switch { 0 => 0.6f, 1 => 0.8f, 2 => 1.175f, _ => 1.1f };
+			if ( !automatic ) step *= 2;
+			if ( weapon == 19 ) step *= 2;
+			_shotProgress += step;
+			if ( _shotProgress < 1 ) return false;
+		}
+		_shotProgress = 0;
+		return true;
+	}
 
 	/// <summary>Whatever the world wants to keep with it.</summary>
 	public object Tag;
@@ -110,6 +261,7 @@ public sealed class PdMachine
 	const int Budget = 2000;
 
 	readonly Dictionary<int, PdScript> _scripts = new();
+	readonly List<PdScript> _runners = new();
 	readonly ushort[] _lengths;
 	readonly IPdWorld _world;
 	readonly Random _random;
@@ -134,6 +286,17 @@ public sealed class PdMachine
 
 	/// <summary>Seconds since the level began.</summary>
 	public float StageSeconds;
+	public PdTitle Title { get; } = new();
+	public int TitleMode => Title.Mode;
+	public bool TitleChanging { get => Title.Changing; set => Title.Changing = value; }
+	public void Forget( PdActor actor )
+	{
+		foreach ( var other in Actors.Values )
+		{
+			if ( other.PersonPreset == actor.Number ) other.PersonPreset = -1;
+			if ( other.Target == actor.Number ) other.Target = -1;
+		}
+	}
 
 	public bool AlarmActive;
 
@@ -165,7 +328,13 @@ public sealed class PdMachine
 	public PdMachine( IEnumerable<PdScript> level, IEnumerable<PdScript> shared, ushort[] lengths, IPdWorld world, int seed = 0 )
 	{
 		foreach ( var script in shared ) _scripts[script.Id] = script;
-		foreach ( var script in level ) _scripts[script.Id] = script;   // a level's own script wins over a shared one of the same id
+		foreach ( var script in level )
+		{
+			_scripts[script.Id] = script;
+			// Attack Ship has two different 0x1019 entries. One animates
+			// the shuttle while the other watches the shield consoles.
+			if ( script.StartsItself ) _runners.Add( script );
+		}
 		_lengths = lengths;
 		_world = world;
 		_random = seed == 0 ? new Random() : new Random( seed );
@@ -183,22 +352,37 @@ public sealed class PdMachine
 		return actor;
 	}
 
+	public PdActor AddPlayer( int number )
+	{
+		var actor = Add( number, -1 );
+		actor.IsPlayer = true;
+		actor.Team = 0x10;
+		return actor;
+	}
+
 	public void Remove( PdActor actor )
 	{
 		if ( Actors.TryGetValue( actor.Number, out var held ) && held == actor ) Actors.Remove( actor.Number );
-		_order.Remove( actor );
+		if ( _order.Remove( actor ) && actor.IsPlayer )
+			foreach ( var member in _order ) member.SecondPlayer = false;
+		Forget( actor );
 		actor.Ended = true;     // it may still be in this tick's round
 	}
 
 	/// <summary>Gives every script that starts itself a runner of its own, numbered as the game numbers them.</summary>
 	public void StartLevelScripts()
 	{
-		foreach ( var script in new List<PdScript>( _scripts.Values ) )
+		for ( int i = 0; i < _runners.Count; i++ )
 		{
-			if ( !script.StartsItself ) continue;
+			var script = _runners[i];
 			int number = script.Id >= 0x1400 ? script.Id - 0x460 : script.Id - 0x60;
+			// Keep the public number for the entry selected by a lookup.
+			// Earlier entries get private runner numbers, never character ids.
+			if ( script != _scripts[script.Id] ) number = -0x1000 - i;
 			if ( Actors.ContainsKey( number ) ) continue;
-			Add( number, script.Id ).Unseen = true;
+			var runner = Add( number, script.Id );
+			runner.Instructions = script;
+			runner.Unseen = true;
 		}
 	}
 
@@ -207,7 +391,8 @@ public sealed class PdMachine
 	{
 		actor.Script = script;
 		actor.Offset = 0;
-		actor.Ended = script < 0 || !_scripts.ContainsKey( script );
+		actor.Instructions = _scripts.GetValueOrDefault( script );
+		actor.Ended = script < 0 || actor.Instructions is null;
 	}
 
 	/// <summary>
@@ -240,19 +425,26 @@ public sealed class PdMachine
 	/// <summary>Who a character number in a script means, for this runner. Null if there is no such character.</summary>
 	public PdActor Resolve( PdActor self, int reference )
 	{
+		if ( reference == Self ) return self;
+		if ( reference == 0xf9 ) return self.Clone;
 		int number = reference switch
 		{
-			Self => self.Number,
 			PresetPerson => self.PersonPreset,
 			TargetPerson => self.Target,
 			_ => reference,
 		};
 
-		// A character with no target is aiming at the player (chrGetTargetProp). Of the numbers that
-		// mean a player, only these two name anyone when there is one player.
-		if ( reference == Player || reference == 0xF2 || (reference == TargetPerson && self.Target < 0) )
+		// CHR_BOND and CHR_COOP are absolute. CHR_P1P2 and CHR_ANTI_P1P2
+		// depend on which player this particular script last selected.
+		if ( reference == Player || reference is 0xF1 or 0xF2 or 0xF5 || (reference == TargetPerson && self.Target < 0) )
 		{
-			foreach ( var actor in _order ) if ( actor.IsPlayer ) return actor;
+			bool skip = reference == 0xF5 || reference == 0xF2 && self.SecondPlayer || reference == 0xF1 && !self.SecondPlayer;
+			foreach ( var actor in _order )
+				if ( actor.IsPlayer )
+				{
+					if ( !skip ) return actor;
+					skip = false;
+				}
 			return null;
 		}
 		return number >= 0 && Actors.TryGetValue( number, out var found ) ? found : null;
@@ -262,6 +454,7 @@ public sealed class PdMachine
 	public void Tick()
 	{
 		StageSeconds += 1f / 60;
+		Title.Tick();
 		if ( CountdownRunning ) CountdownSeconds = Math.Max( CountdownSeconds - 1f / 60, 0 );
 
 		// Runners may be added or removed by what runs, so the list is walked by index over a copy.
@@ -269,6 +462,7 @@ public sealed class PdMachine
 		foreach ( var actor in order )
 		{
 			// A hidden character neither runs nor counts time unless it is marked never to sleep.
+			if ( actor.Subdued ) continue;
 			if ( (actor.ChrFlags & Hidden) != 0 && (actor.ChrFlags & NeverSleeps) == 0 ) continue;
 
 			if ( actor.TimerRunning ) actor.Timer += 1;
@@ -276,8 +470,12 @@ public sealed class PdMachine
 			// Shot since its last turn: it goes to the script set for that now (chraiExecute).
 			if ( actor.ShotPending )
 			{
-				actor.ShotPending = false;
-				if ( actor.ShotScript >= 0 ) Assign( actor, actor.ShotScript );
+				if ( actor.ShotScript < 0 ) actor.ShotPending = false;
+				else if ( actor.CanRunShotList() )
+				{
+					actor.ShotPending = false;
+					Assign( actor, actor.ShotScript );
+				}
 			}
 			// Or its room went dark: once, to its dark-room script, searching its own room and no longer alert.
 			else if ( actor.DarkPending && (actor.Flags1 & InDarkRoom) == 0 && actor.Script != actor.DarkScript )
@@ -300,7 +498,7 @@ public sealed class PdMachine
 		int began = actor.Offset;
 		for ( int step = 0; step < Budget; step++ )
 		{
-			if ( actor.Ended || !_scripts.TryGetValue( actor.Script, out var script ) )
+			if ( actor.Ended || actor.Instructions is not { } script )
 			{
 				actor.Ended = true;
 				return;
@@ -526,13 +724,46 @@ public sealed class PdMachine
 			case 0x00B2: self.PadPreset = a[0]; return PdOutcome.Done;
 			case 0x00B3: { if ( Resolve( self, a[0] ) is { } who ) who.PadPreset = a[1]; return PdOutcome.Done; }
 			case 0x00B4: { if ( Resolve( self, a[0] ) is { } from && Resolve( self, a[1] ) is { } to ) to.PadPreset = from.PadPreset; return PdOutcome.Done; }
+			case 0x01C8: Title.Start( a[0] ); return PdOutcome.Done;
+			case 0x01C9: return If( Title.TryExit() );
+			case 0x0176:
+				bool respawning = self.Respawning;
+				self.Respawning = false;
+				return If( respawning );
+			case 0x01E0: Forget( self ); return PdOutcome.Done;
+			case 0x01BE:
+				return If( Resolve( self, a[0] ) is { IsPlayer: true } user && user.ActiveDevice == a[1] );
+			case 0x01B3:
+				if ( Resolve( self, a[0] ) is { } selected && Resolve( selected, 0xF1 ) is { Subdued: false } )
+					selected.SecondPlayer = !selected.SecondPlayer;
+				return PdOutcome.Done;
+			case 0x01B5:
+				if ( Resolve( self, 0xF5 ) is { } partner && Resolve( self, a[0] ) is { } recipient
+					&& Resolve( self, a[1] ) is { IsPlayer: true, Subdued: false } player )
+					recipient.SecondPlayer = player == partner;
+				return PdOutcome.Done;
+			case 0x010E: self.Shield = a[0]; self.Settings[0x010E] = a[0]; return PdOutcome.Done;
+			case 0x010F: return If( Resolve( self, a[0] ) is { } low && low.Shield < a[1] );
+			case 0x0110: return If( Resolve( self, a[0] ) is { } high && high.Shield > a[1] );
+			case 0x0168:
+				if ( Resolve( self, a[0] ) is not { } hit || (hit.ChrFlags & 0x02000000u) == 0 ) return PdOutcome.False;
+				hit.ChrFlags &= ~0x02000000u;
+				return PdOutcome.True;
 			case 0x0106: self.Target = Resolve( self, a[0] )?.Number ?? -1; return PdOutcome.Done;
 			case 0x010B: { if ( Resolve( self, a[0] ) is { } who ) who.Team = a[1]; return PdOutcome.Done; }
+			case 0x0132:
+				self.Action = a[0];
+				if ( a[1] == 0 ) self.Orders = 0;
+				return PdOutcome.Done;
+			case 0x0134: return If( self.Orders == a[1] );
+			case 0x0135: return If( self.Orders != 0 );
 			case 0x013B: self.Squadron = a[0]; return PdOutcome.Done;
 			case 0x0095:
+				int previous = self.Number;
 				if ( Actors.TryGetValue( self.Number, out var me ) && me == self ) Actors.Remove( self.Number );
 				self.Number = a[0];
 				Actors[self.Number] = self;
+				if ( previous != self.Number ) self.Renumbered?.Invoke( previous, self.Number );
 				return PdOutcome.Done;
 
 			// Each runner's timer, in ticks
@@ -579,11 +810,12 @@ public sealed class PdMachine
 				// What aiTryInheritProperties copies: senses, presets, both flag sets, side and squad.
 				(self.Team, self.Squadron, self.Flags0, self.Flags1) = (like.Team, like.Squadron, like.Flags0, like.Flags1);
 				(self.PadPreset, self.PersonPreset) = (like.PadPreset, like.PersonPreset);
+				(self.NaturalAnim, self.VerticalAngle, self.TeamScanDistance) = (like.NaturalAnim, like.VerticalAngle, like.TeamScanDistance);
 				foreach ( int sense in new[] { 0x0092, 0x0093 } )
 					if ( like.Settings.TryGetValue( sense, out int value ) ) self.Settings[sense] = value;
 				return PdOutcome.True;
 			}
-			case 0x0021: self.Route = a[0]; return PdOutcome.NotHandled;   // remembered here; the world may want to know too
+			case 0x0021: self.Route = a[0]; return PdOutcome.Done;
 
 			// Objectives
 			case 0x0073: return If( ObjectiveStatus( a[0] ) == PdObjective.Complete );
@@ -591,7 +823,7 @@ public sealed class PdMachine
 			case 0x00F7: return If( AllObjectivesComplete() );
 
 			// Settings only the world acts on: kept for it to read
-			case 0x0092: case 0x0093: case 0x0094: case 0x0098: case 0x0099: case 0x009A: case 0x010E: case 0x01C6: case 0x01C7:
+			case 0x0092: case 0x0093: case 0x0094: case 0x0098: case 0x0099: case 0x009A: case 0x01C6: case 0x01C7:
 				self.Settings[c.Number] = a.Length > 0 ? a[0] : 0;
 				return PdOutcome.Done;
 

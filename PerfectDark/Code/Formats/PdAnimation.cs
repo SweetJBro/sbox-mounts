@@ -25,12 +25,23 @@ public struct PdPartPose
 {
 	public float RotX, RotY, RotZ;
 	public float X, Y, Z;
+	/// <summary>Camera channel in thousandths on disk. Channels 1 and 2 hold vertical FOV and blur.</summary>
+	public float Camera;
 
 	/// <summary>
 	/// A root part: X and Z are how far the body travels this frame and Y is its height. Other
 	/// parts either have no movement (all zero) or an offset to add to the joint's own.
 	/// </summary>
 	public bool Root;
+
+	/// <summary>An animated prop can have no starting pad. A translation
+	/// on a non-root part places it in the world, including during play.</summary>
+	public readonly bool PlacesObject => !Root && (X != 0 || Y != 0 || Z != 0);
+
+	/// <summary>Only the end-frame sentinel with an absolute translation
+	/// places a performer. Root deltas are relative to the previous frame.</summary>
+	public readonly bool SceneMark( int frame, float scale, float ground ) =>
+		frame == 0xfffe && !Root && (X != 0 || Z != 0) && Y * scale - ground is >= -4 and <= 200;
 }
 
 /// <summary>
@@ -194,6 +205,24 @@ public sealed class PdAnimations
 		return stored;
 	}
 
+	/// <summary>Command 0175 turns the player towards the final shot before
+	/// returning control. Convert its forward axis (-Z) to s&amp;box yaw.</summary>
+	public static float ExitYaw( PdPartPose final, float previous )
+	{
+		var m = new float[9];
+		PdPosing.Turn( m, final.RotX, final.RotY, final.RotZ );
+		return m[6] * m[6] + m[8] * m[8] < 0.000001f ? previous
+			: MathF.Atan2( -m[6], -m[8] ) * (180 / MathF.PI);
+	}
+
+	/// <summary>Blend from the last camera shot to the player's own view (player_tick_cutscene).</summary>
+	public static float ReturnWeight( int frames, float frame, int duration )
+	{
+		if ( duration <= 0 ) return 0;
+		var frac = 1 - Math.Clamp( (frames - 1 - frame) / duration, 0, 1 );
+		return 1 - MathF.Cos( MathF.PI * 0.5f * frac );
+	}
+
 	uint Bits( int frameStart, int frameBytes, ref int bit, int count )
 	{
 		uint value = 0;
@@ -272,7 +301,11 @@ public sealed class PdAnimations
 				p.RotZ = BitConverter.UInt32BitsToSingle( Bits( frameStart, size, ref bit, 32 ) );
 			}
 
-			if ( (f.Flags & Camera) != 0 ) bit += _rom[f.Next - 5];
+			if ( (f.Flags & Camera) != 0 )
+			{
+				int field = f.Next - 5;
+				p.Camera = (int)(Bits( frameStart, size, ref bit, _rom[field] ) + Be.U32( _rom, field + 1 )) * 0.001f;
+			}
 			if ( (f.Flags & FloatScale) != 0 ) bit += 96;
 		}
 
@@ -340,7 +373,7 @@ public static class PdPosing
 	}
 
 	/// <summary>The axes of a turn about X, then Y, then Z.</summary>
-	static void Turn( float[] m, float x, float y, float z )
+	public static void Turn( float[] m, float x, float y, float z )
 	{
 		float cx = MathF.Cos( x ), sx = MathF.Sin( x ), cy = MathF.Cos( y ), sy = MathF.Sin( y ), cz = MathF.Cos( z ), sz = MathF.Sin( z );
 		m[0] = cy * cz; m[1] = cy * sz; m[2] = -sy;

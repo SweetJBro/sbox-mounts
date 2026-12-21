@@ -14,6 +14,33 @@ internal sealed class MaterialCache( GameMount host )
 	readonly Dictionary<(int Texture, bool MirrorS, bool MirrorT, Draw Draw), Material> _numbered = new();
 	readonly Dictionary<int, (int, int)> _sizes = new();
 	readonly object _lock = new();
+	readonly Dictionary<(int File, int Slot, int Texture), Model> _screens = new();
+
+	/// <summary>One shared model per physical TV surface and image. No collision on the image.</summary>
+	internal Model Screen( int file, int slot, int texture )
+	{
+		var key = (file, slot, texture);
+		if ( _screens.TryGetValue( key, out var model ) ) return model;
+		var corners = PdDisplay.Quad( host.Rom.ReadFile( file ), slot );
+		if ( corners is null ) return _screens[key] = null;
+		float scale = PdModelTable.ScaleOfFile( host.ModelTable, file, GameMount.BodyScale ) * ModelBuilding.Inches;
+		var surface = new PdMesh { Texture = texture, Surface = PdSurface.Decal, TwoSided = true };
+		for ( int i = 0; i < 4; i++ )
+		{
+			var (x, y, z) = corners[i];
+			surface.Vertices.Add( new PdVertex
+			{
+				X = x, Y = y, Z = z, U = i == 0 || i == 3 ? 1 : 0, V = i < 2 ? 1 : 0,
+				R = 255, G = 255, B = 255, A = 255, Joint = -1
+			} );
+		}
+		surface.Indices.AddRange( new[] { 0, 1, 2, 0, 2, 3 } );
+		string name = $"perfectdark/monitor/{file}_{slot}_{texture}";
+		var builder = Model.Builder.WithName( name );
+		foreach ( var mesh in ModelBuilding.Meshes( host, name, new PdModel { Meshes = { surface } }, scale, true, level: true ) )
+			builder.AddMesh( mesh );
+		return _screens[key] = builder.Create();
+	}
 
 	/// <summary>Width and height of a numbered texture, or zeroes if there is no such texture.</summary>
 	public (int W, int H) Size( int texture )

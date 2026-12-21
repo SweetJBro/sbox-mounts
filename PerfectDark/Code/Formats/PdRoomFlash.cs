@@ -12,8 +12,18 @@ namespace PerfectDark.Formats;
 public sealed class PdRoomFlash
 {
 	readonly Dictionary<int, int> _flash = new();
+	readonly HashSet<int> _outdoors = new();
+
+	public void SetOutdoors( int room, bool outdoors )
+	{
+		if ( outdoors ) _outdoors.Add( room );
+		else _outdoors.Remove( room );
+	}
 
 	public int At( int room ) => _flash.TryGetValue( room, out int f ) ? f : 0;
+
+	/// <summary>Lightning affects each unsheltered room directly.</summary>
+	public void Strike( int room, int brightness ) => _flash[room] = Math.Max( At( room ), brightness );
 
 	public bool Any => _flash.Count > 0;
 
@@ -25,6 +35,7 @@ public sealed class PdRoomFlash
 	/// <param name="reach">How much of the second room's light reaches the first, 0-255.</param>
 	public void Flash( int room, int start, int limit, IEnumerable<int> rooms, Func<int, int, int> reach )
 	{
+		if ( _outdoors.Contains( room ) ) return;
 		foreach ( int other in rooms )
 		{
 			int value = reach( other, room );

@@ -3,6 +3,28 @@ using System.Collections.Generic;
 
 namespace PerfectDark.Formats;
 
+public enum PdAim { Target, Player, Character, Pad, Direction, Forward }
+
+/// <summary>Standing, crouching, prone and modified attacks share the same target and hold-fire flags.</summary>
+public readonly record struct PdAttackOrder( PdAim Aim, int Id, bool Fires, bool Turn )
+{
+	/// <summary>chrTryAttack selects a new burst for each firing order.
+	/// Aiming without firing is held until the script releases the shot.</summary>
+	public static int Shots( int flags, int roll ) => (flags & 0x20) != 0 ? 0 : (flags & 0x80) != 0 ? 1 : 2 + (roll & 3);
+
+	// Holding fire can last indefinitely, but only while its target exists.
+	// Attacks aimed at a direction or a pad have no entity to wait for.
+	public static bool Finished( bool targeted, bool available, bool burstComplete ) => burstComplete || targeted && !available;
+
+	public static PdAttackOrder Read( int op, int flags, int id )
+	{
+		PdAim aim = (flags & 1) != 0 ? PdAim.Player : (flags & 2) != 0 ? PdAim.Forward :
+			(flags & 4) != 0 ? PdAim.Character : (flags & 8) != 0 ? PdAim.Pad :
+			(flags & 16) != 0 ? PdAim.Direction : PdAim.Target;
+		return new PdAttackOrder( aim, id, op != 0x0018 && (flags & 0x20) == 0, (flags & 0x40) == 0 );
+	}
+}
+
 /// <summary>One row of the game's tables of how a person staggers or falls.</summary>
 public readonly record struct PdHitRow( int Animation, bool Flip, int EndFrame = -1, float Speed = 0.5f, int Thud1 = -1, int Thud2 = -1 );
 
@@ -22,19 +44,49 @@ public readonly record struct PdHitRow( int Animation, bool Flip, int EndFrame =
 /// </summary>
 public static class PdHits
 {
+	// Some host NPCs receive a fall event from another body in the scene.
+	// Require the contact to overlap this body, allowing for one simulation step.
+	public static bool LocalFall( float x, float y, float z, float radius, float height ) =>
+		MathF.Abs( x ) <= radius + 8 && MathF.Abs( y ) <= radius + 8 && z >= -16 && z <= height + 8;
+
+
 	public const int LeftFoot = 1, LeftShin = 2, LeftThigh = 3, RightFoot = 4, RightShin = 5, RightThigh = 6, Pelvis = 7, Head = 8,
-		LeftHand = 9, LeftForearm = 10, LeftBicep = 11, RightHand = 12, RightForearm = 13, RightBicep = 14, Torso = 15, Gun = 100, Hat = 110;
+		LeftHand = 9, LeftForearm = 10, LeftBicep = 11, RightHand = 12, RightForearm = 13, RightBicep = 14, Torso = 15, Gun = 100, Hat = 110,
+		General = 200, GeneralHalf = 201;
+
+	// For a scripted exchange, a bystander hit only counts when the gunner
+	// can distinguish the other team. This applies to ordinary gunfire.
+	public static bool GuardImpact( uint flags, int team, int victimTeam, bool intended )
+		=> (flags & 0x40) != 0 ? (team & victimTeam) == 0 : intended;
 
 	/// <summary>
 	/// How much a player's shot is multiplied by for where it struck and the difficulty (0 the
 	/// easiest): a headshot x4 x25, the torso x2, nothing for a gun or hat, and on the easiest
 	/// difficulty everything twice over (g_PlayerDamageTxScale).
 	/// </summary>
-	public static float DamageScale( int hitPart, int difficulty )
+	public static float DamageScale( int hitPart, int difficulty, bool playerShot = true, bool shielded = false )
 	{
-		float scale = hitPart switch { Head => 100, Torso => 2, Gun or Hat => 0, _ => 1 };
-		return scale * (difficulty <= 0 ? 2 : 1);
+		float scale = hitPart switch { Head => playerShot && !shielded ? 100 : 4, Torso => 2, GeneralHalf => 0.5f, Gun or Hat => 0, _ => 1 };
+		return scale * (playerShot && difficulty <= 0 ? 2 : 1);
 	}
+
+	// Setup durability counts 250 points per game damage unit. The weapon
+	// adapter uses ten s&box points for that same unit.
+	public static float ObjectHealth( int max, int damage, int kind )
+		=> max <= 0 ? 100 : Math.Max( 1, max - damage ) / (kind == PdPlacedObject.Chopper ? 6.25f : 25f);
+
+	public static float ScriptAmount( int raw, int operation ) => raw * (operation == 1 ? -10f : 10f) / 32f;
+
+	public static PdHitRow? SpecialFall( int kind, bool softChair, int choice ) => kind switch
+	{
+		1 => new PdHitRow( 0x261, false, Thud1: 149, Thud2: 175 ),
+		2 => new PdHitRow( 0x262, false, Thud1: 115, Thud2: 152 ),
+		3 => new PdHitRow( 0x263, false, Thud1: 115, Thud2: 152 ),
+		4 => new PdHitRow( 0x267, false, Thud1: 115, Thud2: 152 ),
+		5 => new PdHitRow( 0x268, false, Thud1: 83, Thud2: 99 ),
+		6 => new PdHitRow( softChair ? 0x22b : 0x22c + (choice & 1), false ),
+		_ => null
+	};
 
 	static readonly PdHitRow[] Lean22 = { new( 0x22, false, 20 ), new( 0x22, true, 20 ) };
 	static readonly PdHitRow[] Lean1A = { new( 0x1A, false, 15 ), new( 0x1A, true, 15 ) };

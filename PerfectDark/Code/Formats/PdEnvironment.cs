@@ -18,6 +18,15 @@ public sealed class PdEnvironment
 	public bool Fog;
 	public int SkyR, SkyG, SkyB;
 
+	/// <summary>Distance fog takes linear light. The clear colour and sky texture take display values.</summary>
+	public (float R, float G, float B) LinearSky => (Linear( SkyR ), Linear( SkyG ), Linear( SkyB ));
+
+	static float Linear( int value )
+	{
+		float channel = value / 255f;
+		return channel <= 0.04045f ? channel / 12.92f : MathF.Pow( (channel + 0.055f) / 1.055f, 2.4f );
+	}
+
 	/// <summary>The depth range the level is drawn over, and where fog lies within it (fog levels only).</summary>
 	public int Near, Far, FogMin, FogMax;
 

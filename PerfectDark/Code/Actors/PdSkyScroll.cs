@@ -15,7 +15,8 @@ public sealed class PdSkyScroll : Component
 
 	protected override void OnUpdate()
 	{
-		_offset = (_offset + Time.Delta * 60) % (32 * TextureSize);
+		int wind = PdDirector.Of( Scene )?.SkyWind ?? 10;
+		_offset = Formats.PdSkyPlane.Scroll( _offset, Time.Delta, wind, TextureSize );
 		var renderer = GameObject.Components.Get<ModelRenderer>();
 		if ( renderer.IsValid() ) renderer.Attributes.Set( "PdScroll", new Vector2( 0, _offset / 32 / TextureSize ) );
 	}

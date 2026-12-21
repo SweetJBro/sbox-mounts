@@ -14,8 +14,8 @@ namespace PerfectDark.Formats;
 /// tracks restarts the theme; the danger theme replaces the main layer while any script still
 /// wants it, at least for the shortest time asked and at most the longest.
 ///
-/// Not done: the level's own background track only plays in rooms the level marks for it, and
-/// room flags are not read, so it is never started by itself.
+/// Room flags select the stage background track. A temporary ambient song takes
+/// precedence and can play even outside the rooms marked for the stage track.
 /// </summary>
 public sealed class PdMusicState
 {
@@ -27,15 +27,18 @@ public sealed class PdMusicState
 
 	/// <summary>The song for the main layer and the one under it; -1 for none.</summary>
 	public int Main => _reasons.Count > 0 && _danger >= 0 && _main == _theme ? _danger : _main;
-	public int Under { get; private set; } = -1;
+	int _temporary = -1;
+	bool _stageMusic;
+	public bool AmbientRoom { get; set; }
+	public int Under => _temporary >= 0 ? _temporary : _stageMusic && AmbientRoom ? _background : -1;
 
-	public void Defaults() { _main = _theme; Under = -1; }
-	public void Cutscene( int track ) => _main = track;
-	public void EndCutscene() { _main = _theme; Under = -1; }
+	public void Defaults() { _main = _theme; _stageMusic = true; _temporary = -1; }
+	public void Cutscene( int track ) { _main = track; _stageMusic = false; }
+	public void EndCutscene() => Defaults();
 	public void Continuous( int track ) => _main = track;
-	public void Isolated( int track ) { _reasons.Clear(); Under = -1; _main = track; }
-	public void TemporaryUnder( int track ) => Under = track;
-	public void EndUnder() => Under = -1;
+	public void Isolated( int track ) { _reasons.Clear(); _temporary = -1; _main = track; _stageMusic = false; }
+	public void TemporaryUnder( int track ) => _temporary = track;
+	public void EndUnder() => _temporary = -1;
 
 	public void SetDanger( int reason, float minSeconds, float maxSeconds )
 	{

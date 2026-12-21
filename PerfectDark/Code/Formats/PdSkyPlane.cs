@@ -11,6 +11,10 @@ namespace PerfectDark.Formats;
 /// </summary>
 public static class PdSkyPlane
 {
+	/// <summary>Wind is stored in tenths of a game unit per 60 Hz tick.</summary>
+	public static float Scroll( float previous, float seconds, int wind, int size )
+		=> (previous + seconds * 6 * wind) % (32 * Math.Max( 1, size ));
+
 	public readonly record struct Point( float X, float Y, float Z, float U, float V, float Fade );
 
 	public sealed record Plane( Point[] Points, int[] Indices );

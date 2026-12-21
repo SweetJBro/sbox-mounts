@@ -30,6 +30,10 @@ public sealed class GameMount : BaseGameMount
 	internal List<PdModelEntry> ModelTable { get; private set; }
 
 	/// <summary>The pistol NPCs are born with: the first gun in the game's table.</summary>
+	internal readonly Dictionary<int, string> CarriedModels = new();
+	internal readonly Dictionary<int, string> Loadout = new();
+	internal readonly Dictionary<int, PdWeapon> Weapons = new();
+	internal readonly Dictionary<int, int> WeaponFiles = new();
 	internal PdWeapon Sidearm { get; private set; }
 
 	/// <summary>The hands shown holding a gun: the ones the game's table gives its main character's usual outfit.</summary>
@@ -74,7 +78,7 @@ public sealed class GameMount : BaseGameMount
 	internal const float BodyScale = 0.1f;
 
 	readonly Dictionary<int, string> _modelPaths = new();
-	readonly Dictionary<int, float[]> _modelBounds = new();
+	readonly Dictionary<int, (float[] Bounds, float[] Deck)> _modelBounds = new();
 
 	/// <summary>A file's name without its type letter in front or its "packed" letter behind, in lower case.</summary>
 	internal static string PlainName( string name ) => (name.EndsWith( 'Z' ) ? name[1..^1] : name[1..]).ToLowerInvariant();
@@ -91,18 +95,21 @@ public sealed class GameMount : BaseGameMount
 	internal string ModelPath( int file ) => _modelPaths.TryGetValue( file, out string path ) ? $"mount://{Ident}/{path}" : null;
 
 	/// <summary>A model file's own box, which placing it in a level needs. Null if it has none.</summary>
-	internal float[] ModelBounds( int file )
+	internal float[] ModelBounds( int file ) => ReadBounds( file ).Bounds;
+
+	internal (float[] Bounds, float[] Deck) ReadBounds( int file )
 	{
 		lock ( _modelBounds )
 		{
 			if ( _modelBounds.TryGetValue( file, out var bounds ) ) return bounds;
 			try
 			{
-				bounds = PdModelReader.Read( Rom.ReadFile( file ), _ => (0, 0) ).Bounds;
+				var model = PdModelReader.Read( Rom.ReadFile( file ), _ => (0, 0) );
+				bounds = (model.Bounds, model.PartZeroBox);
 			}
 			catch ( InvalidDataException )
 			{
-				bounds = null;
+				bounds = default;
 			}
 			return _modelBounds[file] = bounds;
 		}
@@ -208,6 +215,14 @@ public sealed class GameMount : BaseGameMount
 					continue;
 			}
 			context.Add( ResourceType.Model, path, loader );
+			if ( name[0] == 'C' )
+			{
+				string variant = name.StartsWith( "Chead" ) ? "_eyepiece" : "_no7";
+				context.Add( ResourceType.Model, path.Replace( ".vmdl", variant + ".vmdl" ), new ModelLoader( i, BodyScale, true, alternate: true ) );
+			}
+			else if ( name[0] == 'P' )
+				context.Add( ResourceType.Model, path.Replace( ".vmdl", "_nob7.vmdl" ),
+					new ModelLoader( i, PdModelTable.ScaleOfFile( ModelTable, i, BodyScale ), true, alternate: true ) );
 			_modelPaths[i] = path;
 			models++;
 		}
@@ -221,6 +236,14 @@ public sealed class GameMount : BaseGameMount
 			// Multiplayer arenas keep their furniture in a second setup file.
 			int setup = stage.Name.StartsWith( "mp_" ) ? Rom.FindFile( $"Ump_setup{stage.Setup}Z" ) : -1;
 			if ( setup < 0 ) setup = Rom.FindFile( $"Usetup{stage.Setup}Z" );
+			// Some missions share geometry but use a different setup. MBR still
+			// uses the tower pads, which also identify its stage and animation scale.
+			if ( stage.Geometry != stage.Setup )
+			{
+				int authored = PdStages.PadsFor( Rom.DataSegment, geometry, setup, pads );
+				if ( authored > 0 && authored < Rom.FileCount && Rom.FileName( authored ).EndsWith( "_padsZ" ) )
+					pads = authored;
+			}
 			context.Add( ResourceType.Scene, $"maps/{stage.Name}.scene", new LevelLoader( stage, geometry, pads, setup ) );
 			levels++;
 		}
@@ -279,25 +302,40 @@ public sealed class GameMount : BaseGameMount
 
 			if ( _hands.Count > 0 ) Log.Info( $"Perfect Dark: hands for the perfectdark.hands setting: {string.Join( ", ", _hands.Keys.OrderBy( x => x ) )}" );
 
+			// Infiltration, Air Force One and Skedar Ruins query reserves
+			// for equipment with no corresponding mounted gun prefab.
 			var kinds = new HashSet<int>();
+			for ( int i = 1; i <= 32; i++ ) kinds.Add( i );
 
-			foreach ( var weapon in PdWeaponTable.Read( Rom.DataSegment, f => IsFile( f, 'G' ) ) )
+			foreach ( var weapon in PdWeaponTable.Read( Rom.DataSegment, f => IsFile( f, 'G' ), variants: true ) )
 			{
+				kinds.Add( weapon.AmmoKind );
 				// The model characters carry has nearly the same name; a few makers' initials are dropped.
 				string name = PlainName( Rom.FileName( weapon.ViewFile ) );
+				if ( weapon.Number == 3 ) name = "falcon2sil";
+				if ( weapon.Number == 4 ) name = "falcon2scope";
+				if ( weapon.Number == 6 ) name = "mauler";
+				if ( weapon.Number == 39 ) name = "kalash";
 				int world = -1;
 				foreach ( string tried in new[] { name, name.StartsWith( "dy" ) || name.StartsWith( "k7" ) ? name[2..] : name } )
 					if ( world < 0 && byName.TryGetValue( $"Pchr{tried}Z", out int found ) ) world = found;
 				if ( world < 0 ) continue;
 
+				if ( weapon.Number == 44 ) name += "_44";
 				Sidearm ??= weapon;
-				if ( kinds.Add( weapon.AmmoKind ) ) context.Add( ResourceType.GameResource, $"ammo/{weapon.AmmoKind}.ammo", new AmmoLoader( weapon.AmmoKind ) );
 				var loader = new GunPrefab( weapon, name, world, ModelPath( world ) );
 				loader.Tags.Add( "weapon" );
 				context.Add( ResourceType.PrefabFile, $"weapons/{name}.prefab", loader );
+				CarriedModels.TryAdd( weapon.Number, ModelPath( world ) );
+				Weapons.TryAdd( weapon.Number, weapon );
+				WeaponFiles.TryAdd( weapon.Number, world );
+				Loadout.TryAdd( weapon.Number, $"mount://perfectdark/weapons/{name}.prefab" );
 				_gunPrefabs.TryAdd( world, $"weapons/{name}.prefab" );
 				guns++;
 			}
+
+			foreach ( int kind in kinds )
+				context.Add( ResourceType.GameResource, $"ammo/{kind}.ammo", new AmmoLoader( kind ) );
 
 			for ( int i = 1; i < Rom.FileCount; i++ )
 			{
@@ -354,6 +392,10 @@ public sealed class GameMount : BaseGameMount
 		_bodies = new();
 		lock ( _roles ) _roles.Clear();
 		_modelPaths.Clear();
+		CarriedModels.Clear();
+		Loadout.Clear();
+		Weapons.Clear();
+		WeaponFiles.Clear();
 		lock ( _modelBounds ) _modelBounds.Clear();
 	}
 }

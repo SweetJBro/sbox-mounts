@@ -8,6 +8,9 @@ public sealed class PdPortal
 {
 	public int Room1, Room2;
 	public bool Closed;
+	public int ScriptFlags;
+	public bool IsClosed => (ScriptFlags & 5) == 1;
+	public int VerticesAddress;
 	public float Area;
 	/// <summary>Its corners, in the level's own axes.</summary>
 	public List<(float X, float Y, float Z)> Corners = new();
@@ -46,6 +49,7 @@ public static class PdPortals
 		}
 
 		// The corner groups, in storage order, from just past the zero record.
+		var addresses = new List<int> { 0 };
 		var areas = new List<float> { 0 };
 		var corners = new List<List<(float, float, float)>> { new() };
 		for ( long c = at + 8; c < primary.Length && areas.Count < 8192; )
@@ -58,13 +62,18 @@ public static class PdPortals
 				int p = (int)(c + 4 + i * 12);
 				points.Add( (Be.F32( primary, p ), Be.F32( primary, p + 4 ), Be.F32( primary, p + 8 )) );
 			}
+			addresses.Add( (int)(Space + c) );
 			areas.Add( Area( points ) );
 			corners.Add( points );
 			c += 4 + count * 12;
 		}
 
 		for ( int i = 0; i < portals.Count; i++ )
-			if ( groups[i] < areas.Count ) (portals[i].Area, portals[i].Corners) = (areas[groups[i]], corners[groups[i]]);
+			if ( groups[i] < areas.Count )
+			{
+				int group = groups[i];
+				(portals[i].Area, portals[i].Corners, portals[i].VerticesAddress) = (areas[group], corners[group], addresses[group]);
+			}
 		return portals;
 	}
 

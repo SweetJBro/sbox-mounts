@@ -20,17 +20,60 @@ public sealed class PdFloor
 	{
 		/// <summary>The floor tile's colour, four bits a channel (0x0rgb), for shading what stands there; white if none.</summary>
 		public int Colour { get; init; }
+		// GEOFLAG_DIE. The movement code checks the last 20 cm, except
+		// on ladders. A bridge can have a death tile far below it.
+		public bool Pit { get; init; }
+		public bool LethalAt( float feet, bool onLadder ) => Pit && !onLadder && feet - 20 < Y;
 	}
 
 	const int IntTile = 0, FloatTile = 1, Block = 2, Cylinder = 3;
 	const int FloorFlags = 0x0001 | 0x0002;     // GEOFLAG_FLOOR1 | GEOFLAG_FLOOR2
 	const float Cell = 512;
 
+	// A ladder can be two adjoining triangles, a sloped quad or a player-only ledge.
+	// Keep their geometry separate from walkable floors.
+	public sealed record Face( int Room, float[] X, float[] Y, float[] Z, int Flags = 0 )
+	{
+		public float Bottom => System.Linq.Enumerable.Min( Y );
+
+		// The collision mesh describes some boarding ladders as one steep
+		// stair plane in addition to the individual treads. Keep the plane
+		// walkable and provide a climb volume for the player controller.
+		public bool SteepSteps
+		{
+			get
+			{
+				if ( (Flags & 0x2000) == 0 || Y.Length != 4 || Top - Bottom < 180 ) return false;
+				float dx = 0, dz = 0;
+				int high = 0;
+				for ( int i = 0; i < 4; i++ )
+				{
+					bool upper = Top - Y[i] < 4;
+					if ( upper ) high++;
+					else if ( Y[i] - Bottom >= 4 ) return false;
+					dx += upper ? X[i] : -X[i];
+					dz += upper ? Z[i] : -Z[i];
+				}
+				float run = MathF.Sqrt( dx * dx + dz * dz ) * 0.5f;
+				return high == 2 && run > 10 && Top - Bottom > 1.6f * run;
+			}
+		}
+		public float Top => System.Linq.Enumerable.Max( Y );
+		public float MinX => System.Linq.Enumerable.Min( X );
+		public float MaxX => System.Linq.Enumerable.Max( X );
+	}
+
+	public bool HasPits { get; private set; }
+	public List<Face> Climbs { get; } = new();
+	public List<Face> Barriers { get; } = new();
+
 	sealed class Tile
 	{
 		public float[] X, Y, Z;
 		public float MinX, MaxX, MinZ, MaxZ, MinY;
 		public int Room, Colour;
+		public float Slope;
+		public bool Pit;
 	}
 
 	readonly List<Tile> _tiles = new();
@@ -60,9 +103,9 @@ public sealed class PdFloor
 			int size = type switch { IntTile => 0x0e + count * 6, FloatTile => 0x10 + count * 12, Block => 0x4c, Cylinder => 0x18, _ => -1 };
 			if ( size < 0 || at + size > end ) break;
 
-			if ( (flags & FloorFlags) != 0 && count >= 3 && type is IntTile or FloatTile )
+			if ( (flags & (FloorFlags | 0x8044)) != 0 && count >= 3 && type is IntTile or FloatTile )
 			{
-				var tile = new Tile { X = new float[count], Y = new float[count], Z = new float[count], Room = room, Colour = Be.U16( file, at + 0x0c ) };
+				var tile = new Tile { X = new float[count], Y = new float[count], Z = new float[count], Room = room, Pit = (flags & 0x4000) != 0, Colour = Be.U16( file, at + 0x0c ) };
 				for ( int k = 0; k < count; k++ )
 				{
 					if ( type == IntTile )
@@ -70,7 +113,18 @@ public sealed class PdFloor
 					else
 						(tile.X[k], tile.Y[k], tile.Z[k]) = (Float( file, at + 0x10 + k * 12 ), Float( file, at + 0x14 + k * 12 ), Float( file, at + 0x18 + k * 12 ));
 				}
-				Add( tile );
+				if ( (flags & FloorFlags) != 0 )
+				{
+					HasPits |= tile.Pit;
+					if ( count == 3 && (flags & 0xe044) == 0x2000 ) tile.Slope = GroundAngle( tile );
+					Add( tile );
+				}
+				if ( (flags & 0xa044) != 0 )
+				{
+					var face = new Face( room, tile.X, tile.Y, tile.Z, flags );
+					if ( (flags & 4) != 0 ) Barriers.Add( face );
+					if ( (flags & 0x8040) != 0 && face.Top - face.Bottom >= 10 || face.SteepSteps ) Climbs.Add( face );
+				}
 			}
 			at += size;
 		}
@@ -116,6 +170,12 @@ public sealed class PdFloor
 		AddTop( x0, x1, z0, z1, top, bottom );
 	}
 
+	/// <summary>Setup pads are typically above a character's feet. Starting
+	/// the entire collider there can put the head through the next deck.
+	/// Keep large drops, pits and air spawns at the authored height.</summary>
+	public float? StandingY( float x, float y, float z, int room )
+		=> Below( x, y + 4, z, room ) is { Pit: false } ground && y - ground.Y <= 300 ? ground.Y : null;
+
 	/// <summary>
 	/// The highest floor at or below the point, straight down, in the room given if any; null if
 	/// there is none. Given the height of an object being dropped there, an object already standing
@@ -147,7 +207,7 @@ public sealed class PdFloor
 		// On an object the floor colour is still the floor's beneath it (the game reads it first).
 		int colour = best?.Colour ?? 0x0fff;
 		if ( top is float t2 && (best is null || t2 > bestY) ) return new Ground( t2, true ) { Colour = colour };
-		return best is null ? null : new Ground( bestY, false ) { Colour = colour };
+		return best is null ? null : new Ground( bestY, false ) { Colour = colour, Pit = best.Pit };
 	}
 
 	/// <summary>
@@ -167,6 +227,49 @@ public sealed class PdFloor
 				if ( found < 0 || h > bestY ) (found, bestY) = (tile.Room, h);
 			}
 		return found;
+	}
+
+	// Steep terrain, including the bank out of the Crash Site tunnels,
+	// is explicitly marked as traversable floor. Ignore near-vertical
+	// scenery, walls, pits and dedicated climb volumes.
+	static float GroundAngle( Tile t )
+	{
+		float ax = t.X[1] - t.X[0], ay = t.Y[1] - t.Y[0], az = t.Z[1] - t.Z[0];
+		float bx = t.X[2] - t.X[0], by = t.Y[2] - t.Y[0], bz = t.Z[2] - t.Z[0];
+		float x = ay * bz - az * by, y = az * bx - ax * bz, z = ax * by - ay * bx;
+		float degrees = MathF.Atan2( MathF.Sqrt( x * x + z * z ), MathF.Abs( y ) ) * (180 / MathF.PI);
+		return degrees is >= 45 and <= 65 ? degrees + 1 : 0;
+	}
+
+	/// <summary>Walking angle needed by floor triangles within a footstep of the player's hull.</summary>
+	public float SlopeAt( float x, float y, float z, float radius )
+	{
+		float angle = 0;
+		for ( int i = Index( x - radius ); i <= Index( x + radius ); i++ )
+			for ( int j = Index( z - radius ); j <= Index( z + radius ); j++ )
+			{
+				if ( !_cells.TryGetValue( (i, j), out var tiles ) ) continue;
+				foreach ( var t in tiles )
+				{
+					if ( t.Slope <= angle || x < t.MinX - radius || x > t.MaxX + radius || z < t.MinZ - radius || z > t.MaxZ + radius ) continue;
+					if ( Inside( t, x, z ) && HeightAt( t, x, z ) is float height && MathF.Abs( height - y ) <= radius + 20 )
+						angle = t.Slope;
+					// A capsule reaches the slope before its centre crosses the
+					// edge. Compare with the closest point on each edge in 3D.
+					for ( int a = 0; a < 3 && t.Slope > angle; a++ )
+					{
+						int b = (a + 1) % 3;
+						float dx = t.X[b] - t.X[a], dz = t.Z[b] - t.Z[a];
+						float length = dx * dx + dz * dz;
+						if ( length <= 0 ) continue;
+						float u = Math.Clamp( ((x - t.X[a]) * dx + (z - t.Z[a]) * dz) / length, 0, 1 );
+						float sx = t.X[a] + u * dx - x, sz = t.Z[a] + u * dz - z;
+						if ( sx * sx + sz * sz > radius * radius ) continue;
+						if ( MathF.Abs( t.Y[a] + u * (t.Y[b] - t.Y[a]) - y ) <= radius + 20 ) angle = t.Slope;
+					}
+				}
+			}
+		return angle;
 	}
 
 	static int Index( float v ) => (int)MathF.Floor( v / Cell );
@@ -198,7 +301,10 @@ public sealed class PdFloor
 			float u = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / d;
 			float v = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / d;
 			float w = 1 - u - v;
-			float h = u * t.Y[0] + v * t.Y[k] + w * t.Y[k + 1];
+			// Interpolate relative to one corner so a level deck stays
+			// exactly at its authored height, even at large coordinates.
+			float baseY = t.Y[k + 1];
+			float h = baseY + u * (t.Y[0] - baseY) + v * (t.Y[k] - baseY);
 			const float Edge = -1e-4f;
 			if ( u >= Edge && v >= Edge && w >= Edge ) return h;
 			any ??= h;

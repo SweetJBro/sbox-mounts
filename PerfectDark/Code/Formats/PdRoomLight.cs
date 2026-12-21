@@ -24,6 +24,14 @@ public sealed class PdRoomLight
 	/// </summary>
 	public bool Dark => Off || Fraction * 255 < 25;
 
+	/// <summary>Faulty rooms retain base lighting. The campaign uses 110%, disabling every lamp.</summary>
+	public void Fault( int chance )
+	{
+		Operation = None;
+		float failed = Math.Clamp( chance / 100f, 0, 1 );
+		Fraction = 1 - (1 - 50f / 255f) * failed;
+	}
+
 	public void Start( int operation, int to, int from, int duration60 )
 	{
 		switch ( operation )

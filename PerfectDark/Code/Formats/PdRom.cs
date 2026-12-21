@@ -29,6 +29,9 @@ public static class PdRomLayout
 	/// <summary>Inside the data segment: the list of prop models and their sizes.</summary>
 	public const int ModelTableOffset = 0x2108C;
 
+	/// <summary>Air Base escalator position tables, g_EscaStepKeyframesX and Z.</summary>
+	public const int EscalatorXOffset = 0xfbf8, EscalatorZOffset = 0xfc68;
+
 	/// <summary>Where the data segment sits in the console's memory: what its pointers count from.</summary>
 	public const uint DataAddress = 0x80059fe0;
 
@@ -46,6 +49,7 @@ public static class PdRomLayout
 
 	/// <summary>Where the table that turns a sound's name into its number sits in the data segment.</summary>
 	public const int SoundMapOffset = 0x3e04;
+	public const int AudioConfigOffset = 0x44f8, AudioConfigCount = 64;
 
 	public const int AnimationsOffset = 0x1a15c0;
 

@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using Box = (float X0, float Y0, float X1, float Y1);
 
 namespace PerfectDark.Formats;
 
@@ -22,6 +24,7 @@ public static class PdPortalView
 	public sealed class Sight
 	{
 		public HashSet<int> Rooms = new();
+		public HashSet<int> Standby = new();
 		public Dictionary<int, (float X0, float Y0, float X1, float Y1)> Boxes = new();
 	}
 
@@ -29,7 +32,7 @@ public static class PdPortalView
 	/// <param name="backdrop">The stage's always-drawn room, or -1.</param>
 	/// <param name="view">A point in the level's axes in the camera's own: right and up scaled so that
 	/// right / forward and up / forward run -1 to 1 across the screen, and forward.</param>
-	public static Sight Visible( IReadOnlyList<PdPortal> portals, IEnumerable<int> cameraRooms, (float X, float Y, float Z) camera, Func<(float X, float Y, float Z), (float Right, float Up, float Forward)> view, int backdrop = -1 )
+	public static Sight Visible( IReadOnlyList<PdPortal> portals, IEnumerable<int> cameraRooms, (float X, float Y, float Z) camera, Func<(float X, float Y, float Z), (float Right, float Up, float Forward)> view, int backdrop = -1, IReadOnlyDictionary<int, int> roomFlags = null, PdLevel level = null, float far = float.MaxValue )
 	{
 		var byRoom = new Dictionary<int, List<int>>();
 		for ( int p = 0; p < portals.Count; p++ )
@@ -61,11 +64,13 @@ public static class PdPortalView
 			return v < portal.Min ? 1 : v > portal.Max ? 0 : 2;
 		}
 
+		var rules = level?.Background?.Evaluate( cameraRooms.FirstOrDefault(), level, portals, Outline, view, roomFlags, far );
 		var sight = new Sight();
 		var stack = new Stack<(int Room, (float X0, float Y0, float X1, float Y1) View, int Through, int Depth)>();
 		var times = new Dictionary<int, int>();
 		foreach ( int room in cameraRooms )
 		{
+			if ( rules is not null && (rules.Replace || rules.Disabled.Contains( room )) ) continue;
 			sight.Rooms.Add( room );
 			sight.Boxes[room] = (-1, -1, 1, 1);
 			stack.Push( (room, (-1, -1, 1, 1), -1, 1) );
@@ -88,6 +93,9 @@ public static class PdPortalView
 			{
 				if ( p == through || ++steps > MostSteps ) continue;
 				var portal = portals[p];
+				// SKIP (8) excludes standby loading, not visibility. Only a closed
+				// portal blocks the view, unless FORCEOPEN has been set.
+				if ( portal.IsClosed ) continue;
 
 				// Looking out of room 1 needs the camera not past the plane's high side; out of room 2, not past its low side.
 				int side = Side( portal );
@@ -95,17 +103,19 @@ public static class PdPortalView
 				if ( portal.Room1 == room ) { if ( side == 0 ) continue; next = portal.Room2; }
 				else { if ( side == 1 ) continue; next = portal.Room1; }
 
-				if ( Outline( p ) is not { } o ) continue;
+				if ( rules?.Disabled.Contains( next ) == true ) continue;
+				var opening = (portal.ScriptFlags & 2) != 0 ? view2 : Outline( p );
+				if ( opening is not { } o ) continue;
 				var narrowed = (Math.Max( view2.X0, o.Item1 ), Math.Max( view2.Y0, o.Item2 ), Math.Min( view2.X1, o.Item3 ), Math.Min( view2.Y1, o.Item4 ));
 				if ( !(narrowed.Item1 < narrowed.Item3) || !(narrowed.Item2 < narrowed.Item4) ) continue;
 
+				// bgSetRoomOnscreen can replace the box before it passes to bgAddToQueue.
+				if ( roomFlags is not null && (roomFlags.GetValueOrDefault( next ) & 0x800) != 0 )
+					narrowed = (-1, -1, 1, 1);
 				sight.Rooms.Add( next );
-				bool had = sight.Boxes.TryGetValue( next, out var box );
-				// Look on past it only for a part of the screen not already looked through there.
-				if ( had && box.X0 <= narrowed.Item1 && box.Y0 <= narrowed.Item2 && box.X1 >= narrowed.Item3 && box.Y1 >= narrowed.Item4 ) continue;
-				sight.Boxes[next] = had
-					? (Math.Min( box.X0, narrowed.Item1 ), Math.Min( box.Y0, narrowed.Item2 ), Math.Max( box.X1, narrowed.Item3 ), Math.Max( box.Y1, narrowed.Item4 ))
-					: narrowed;
+				// A scripted separate queue entry must be traversed even if the
+				// combined box already encloses this opening between two others.
+				if ( !Expand( sight.Boxes, next, narrowed ) && rules?.Separate.Contains( next ) != true ) continue;
 
 				if ( depth >= 1 )
 				{
@@ -116,7 +126,35 @@ public static class PdPortalView
 				stack.Push( (next, narrowed, p, depth + 1) );
 			}
 		}
+		// Forced rooms draw in the requested rectangle but do not seed
+		// traversal, nor should they suppress an independently visible route.
+		if ( rules is not null )
+			foreach ( var (room, box) in rules.Forced )
+			{
+				sight.Rooms.Add( room );
+				Expand( sight.Boxes, room, box );
+			}
+		// Prepare neighbours even behind a closed door. A SKIP opening
+		// (common on the dataDyne exterior) never requests standby work.
+		foreach ( var portal in portals )
+		{
+			if ( (portal.ScriptFlags & 8) != 0 ) continue;
+			bool first = sight.Rooms.Contains( portal.Room1 );
+			if ( first == sight.Rooms.Contains( portal.Room2 ) ) continue;
+			sight.Standby.Add( first ? portal.Room2 : portal.Room1 );
+		}
 		return sight;
+	}
+
+	internal static bool Expand( Dictionary<int, Box> boxes, int room, Box next )
+	{
+		if ( boxes.TryGetValue( room, out var b ) )
+		{
+			if ( b.X0 <= next.X0 && b.Y0 <= next.Y0 && b.X1 >= next.X1 && b.Y1 >= next.Y1 ) return false;
+			next = (Math.Min( b.X0, next.X0 ), Math.Min( b.Y0, next.Y0 ), Math.Max( b.X1, next.X1 ), Math.Max( b.Y1, next.Y1 ));
+		}
+		boxes[room] = next;
+		return true;
 	}
 
 	/// <summary>

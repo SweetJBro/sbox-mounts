@@ -36,7 +36,7 @@ internal static class ModelBuilding
 	public static string PartMaterial( int part ) => $"part{part:x2}_";
 
 	/// <summary>Meshes for a model's parts, with each vertex tied to its joint.</summary>
-	public static List<Mesh> Meshes( GameMount host, string path, PdModel model, float scale, bool includeOptional, List<Vector3> allPoints = null, HashSet<int> hidden = null, HashSet<int> separate = null, bool level = false, bool inside = false, List<int> allIndices = null )
+	public static List<Mesh> Meshes( GameMount host, string path, PdModel model, float scale, bool includeOptional, List<Vector3> allPoints = null, HashSet<int> hidden = null, HashSet<int> separate = null, bool level = false, bool inside = false, List<int> allIndices = null, List<int> groups = null )
 	{
 		// With a list of parts to hide, everything else shows; without one, switchable parts go by the flag.
 		var parts = model.Meshes.Where( m => m.Indices.Count > 0
@@ -149,6 +149,7 @@ internal static class ModelBuilding
 			mesh.CreateIndexBuffer( indices.Count, indices );
 			mesh.Bounds = BBox.FromPoints( points );
 			meshes.Add( mesh );
+			groups?.Add( part.Toggle );
 			if ( allPoints is not null && allIndices is not null )
 				foreach ( int i in part.Indices ) allIndices.Add( allPoints.Count + i );
 			allPoints?.AddRange( points );

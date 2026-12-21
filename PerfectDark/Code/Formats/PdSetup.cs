@@ -7,7 +7,7 @@ namespace PerfectDark.Formats;
 /// <summary>A marked spot in a level: where something is placed and which way it faces.</summary>
 public sealed class PdPad
 {
-	public int Flags, Room;
+	public int Flags, Room, Lift;
 	public float X, Y, Z;
 	public float UpX, UpY, UpZ;
 	public float LookX, LookY, LookZ;
@@ -43,7 +43,7 @@ public static class PdPads
 				int o = Be.U16( file, 20 + i * 2 );
 				uint header = Be.U32( file, o );
 				int flags = (int)(header >> 14);
-				var pad = new PdPad { Flags = flags, Room = (int)(header << 18) >> 22 };
+				var pad = new PdPad { Flags = flags, Room = (int)(header << 18) >> 22, Lift = (int)(header & 15) };
 				o += 4;
 
 				if ( (flags & IntPos) != 0 )
@@ -105,9 +105,21 @@ public sealed class PdPlacedObject
 	/// Whether the mount settles it onto the floor below its pad. The game drops nothing as it
 	/// places objects; loose things are settled here, but never a door, a lift car or a hovercar.
 	/// </summary>
-	public static bool Drops( PdPlacedObject o ) => o.Type != Door && o.Lift is null && o.Type != HovercarType;
+	public static bool Drops( PdPlacedObject o ) => o.Type != Door && o.Lift is null && !IsVehicle( o.Type );
 
-	public const int Door = 0x01;
+	public const int Door = 0x01, Mine = 0x3a;
+
+	/// <summary>Hidden scenery can be a sound anchor. Only an explicit core
+	/// volume should block the player while that scenery is invisible.</summary>
+	public static bool SolidProp( int kind, uint flags, uint flags2 )
+		=> kind != 3 || (flags2 & 0x80000) == 0 || (flags & 0x100) != 0;
+
+	/// <summary>Seated characters start up to a body height above their
+	/// seat. Ignore the seat perimeter while their hull overlaps it.</summary>
+	public static bool OccupiesSeat( float dx, float dy, float dz )
+		=> dx * dx + dy * dy < 36 * 36 && Math.Abs( dz ) < 78;
+
+	public int[] MonitorPrograms;
 
 	public int Type;
 
@@ -120,7 +132,7 @@ public sealed class PdPlacedObject
 	public uint Flags;
 
 	/// <summary>The object's second set of flags. Bits 0x10, 0x20 and 0x40 leave it out of the three difficulties.</summary>
-	public uint Flags2;
+	public uint Flags2, Flags3;
 
 	/// <summary>Whether the object is left out when playing at this difficulty (0 the easiest), as setupLoadFiles does.</summary>
 	public bool LeftOutOf( int difficulty ) => (Flags2 & (1u << (difficulty + 4))) != 0;
@@ -138,7 +150,34 @@ public sealed class PdPlacedObject
 
 	/// <summary>For a hovercar (or hoverbot): the script it runs, from its record's ai list number at 0x5c, or -1.</summary>
 	public int Script = -1;
-	public const int HovercarType = 0x37;
+	public const int HovercarType = 0x37, Helicopter = 0x28, Chopper = 0x39;
+	public static bool IsVehicle( int type ) => type is HovercarType or Helicopter or Chopper;
+	public int WeaponNumber = -1;
+	public int PickupText;
+	public Dictionary<int, int> Ammo;
+	public float Shield;
+	public float Health = 100;
+	/// <summary>Hover origin above ground in game units (g_HovTypes, propobj.c).</summary>
+	public float HoverHeight;
+
+	/// <summary>Object triggers use a square footprint and a separate
+	/// two-metre height tolerance. Distances are in game units.</summary>
+	public static bool OnPad( float dx, float dz, float height, int tens )
+		=> Math.Abs( dx ) < tens * 10f && Math.Abs( dz ) < tens * 10f && Math.Abs( height ) < 200;
+
+	/// <summary>Project the remaining horizontal push along a wall.
+	/// A sloping contact can have a non-unit horizontal normal.</summary>
+	public static (float X, float Y) Slide( float x, float y, float nx, float ny )
+	{
+		float dot = x * nx + y * ny, lengthSquared = nx * nx + ny * ny;
+		if ( dot >= 0 || lengthSquared < 0.001f ) return (x, y);
+		return (x - nx * dot / lengthSquared, y - ny * dot / lengthSquared);
+	}
+
+	/// <summary>Raise a long hover prop just enough to clear a ramp under
+	/// one end. A wall or a second storey cannot become its new floor.</summary>
+	public static float HoverFloor( float centre, float edge, float clearance )
+		=> edge - centre > 40 ? centre : Math.Max( centre, edge - Math.Max( 0, clearance - 2 ) );
 	public const uint Hoverbot = 0x80000000;     // OBJFLAG_HOVERCAR_ISHOVERBOT
 
 	/// <summary>The locks it opens, if it is a key.</summary>
@@ -169,7 +208,7 @@ public sealed class PdPlacedPerson
 	/// <summary>The id of the script it starts on.</summary>
 	public int Script;
 
-	public int PadPreset, PersonPreset, HearScale, ViewDistance, Team, Squadron, NaturalAnim;
+	public int PadPreset, PersonPreset, HearScale, ViewDistance, Team, Squadron, NaturalAnim, VerticalAngle, TeamScanDistance, Chair = -1;
 	public uint SpawnFlags, Flags, Flags2;
 
 	/// <summary>Placed but not there until a script brings it in.</summary>
@@ -229,6 +268,7 @@ public sealed class PdObjective
 public sealed class PdIntro
 {
 	public List<int> StartPads = new(), Weapons = new();
+	public Dictionary<int, int> Reserves = new();
 	public int Outfit = -1;
 }
 
@@ -241,10 +281,11 @@ public sealed class PdIntro
 /// </summary>
 public sealed class PdDoor
 {
-	public const int Slides = 0, Rises = 4, Swings = 5;
+	public const int Slides = 0, Rises = 4, Swings = 5, Hull = 10, Laser = 11;
+	public const uint KeepOpen = 0x40000000;
 	const int AutomaticFlag = 0x0010, FlipFlag = 0x0008;
 
-	/// <summary>0 slides sideways, 4 rises, 5 swings; the game has a few rarer kinds.</summary>
+	/// <summary>Includes the Attack Ship hull windows and switch-controlled lasers.</summary>
 	public int Kind;
 
 	/// <summary>How far it opens: a share of its own width or height, or degrees for one that swings.</summary>
@@ -297,6 +338,11 @@ public sealed class PdDoor
 public sealed class PdDoorMotion
 {
 	const uint OpensToFront = 0x20000000;
+	public const uint TwoWay = 0x80000000;
+
+	/// <summary>The hinge turns away from the person using a two-way door, from either side.</summary>
+	public static int SwingSign( int sign, bool twoWay, bool inFront, bool flipped )
+		=> !twoWay ? sign : inFront != flipped ? 1 : -1;
 
 	/// <summary>True for a door on a hinge; otherwise it slides along <see cref="Travel"/>.</summary>
 	public bool Swings;
@@ -319,7 +365,8 @@ public sealed class PdDoorMotion
 		var box = pad.Box ?? new float[6];
 		float[] up = { pad.UpX, pad.UpY, pad.UpZ }, look = { pad.LookX, pad.LookY, pad.LookZ }, at = { pad.X, pad.Y, pad.Z };
 
-		if ( door.Kind == PdDoor.Swings )
+		if ( door.Kind == PdDoor.Laser ) return motion;
+		if ( door.Kind is PdDoor.Swings or PdDoor.Hull )
 		{
 			motion.Swings = true;
 			motion.Sign = (objectFlags & OpensToFront) != 0 ? -1 : 1;
@@ -327,6 +374,15 @@ public sealed class PdDoorMotion
 			{
 				motion.Hinge[i] = at[i] + up[i] * box[2];
 				motion.Axis[i] = look[i];
+			}
+			if ( door.Kind == PdDoor.Hull )
+			{
+				for ( int i = 0; i < 3; i++ )
+				{
+					int j = (i + 1) % 3, k = (i + 2) % 3;
+					motion.Hinge[i] += look[i] * box[4];
+					motion.Axis[i] = up[j] * look[k] - up[k] * look[j];
+				}
 			}
 		}
 		else if ( door.Kind == PdDoor.Rises )
@@ -346,6 +402,13 @@ public sealed class PdDoorMotion
 	/// </summary>
 	public static void Step( PdDoor door, ref float frac, ref float speed, float target, float seconds )
 	{
+		if ( door.Kind == PdDoor.Laser )
+		{
+			// DOORTYPE_LASER fades for 60 ticks. Only its opacity changes.
+			speed = 0;
+			frac += Math.Clamp( target - frac, -seconds, seconds );
+			return;
+		}
 		float fastest = door.SpeedPerSecond > 0 ? door.SpeedPerSecond : Math.Max( door.MaxFrac, 0.01f );
 		float gather = door.AccelPerSecond > 0 ? door.AccelPerSecond : fastest * 100;
 
@@ -411,6 +474,30 @@ public static class PdSetup
 
 	const int PersonType = 0x09, TagType = 0x16;
 
+	/// <summary>Type 0x31 links a trigger to optional whole and broken versions of a prop.
+	/// Offsets count all setup entries, including tags. Zero means the optional prop is absent.</summary>
+	public static List<(int Trigger, int Intact, int Broken)> ReadScenery( byte[] file )
+	{
+		var entries = ReadEntries( file );
+		var result = new List<(int, int, int)>();
+		for ( int i = 0; i < entries.Count; i++ )
+		{
+			var (type, at) = entries[i];
+			if ( type != 0x31 ) continue;
+			int Part( int offset )
+			{
+				long relative = Be.S32( file, at + offset );
+				if ( relative == 0 ) return -1;
+				long target = i + relative;
+				if ( target < 0 || target >= entries.Count || !Objects.Contains( entries[(int)target].Type ) ) return -2;
+				return (int)target;
+			}
+			int trigger = Part( 4 ), intact = Part( 8 ), broken = Part( 12 );
+			if ( trigger >= 0 && intact >= -1 && broken >= -1 ) result.Add( (trigger, intact, broken) );
+		}
+		return result;
+	}
+
 	/// <summary>The characters a level places.</summary>
 	public static List<PdPlacedPerson> ReadPeople( byte[] file )
 	{
@@ -437,7 +524,10 @@ public static class PdSetup
 				Flags2 = Be.U32( file, at + 28 ),
 				Team = file[at + 32],
 				Squadron = file[at + 33],
+				Chair = Be.S16( file, at + 34 ),
 				NaturalAnim = file[at + 41],
+				VerticalAngle = file[at + 42],
+				TeamScanDistance = file[at + 43],
 			} );
 		}
 		return people;
@@ -481,6 +571,8 @@ public static class PdSetup
 			// A start or a weapon marked for another way of playing (its last value not zero) is passed over.
 			if ( kind == 0 && Be.S32( file, at + 8 ) == 0 ) intro.StartPads.Add( Be.S32( file, at + 4 ) );
 			if ( kind == 1 && Be.S32( file, at + 12 ) == 0 ) intro.Weapons.Add( Be.S32( file, at + 4 ) );
+			if ( kind == 2 && Be.S32( file, at + 12 ) == 0 )
+				intro.Reserves[Be.S32( file, at + 4 )] = Be.S32( file, at + 8 );
 			if ( kind == 5 ) intro.Outfit = Be.S32( file, at + 4 );
 			o += words * 4;
 		}
@@ -587,39 +679,52 @@ public static class PdSetup
 
 		long o = Be.U32( file, 0x10 );
 		if ( o == 0 ) return list;
-		int index = 0;
-
-		while ( true )
+		var entries = ReadEntries( file );
+		var inventory = new Dictionary<int, (int Weapon, int Text)>();
+		// OBJTYPE_RENAMEOBJ uses a signed relative index and may follow its object.
+		// It supplies the inventory identity even for a plain prop, e.g. the radar explosives.
+		for ( int i = 0; i < entries.Count; i++ )
 		{
-			if ( o < 0x20 || o + 4 > file.Length ) throw new InvalidDataException( "setup object list does not end" );
+			var (kind, address) = entries[i];
+			if ( kind != 0x25 || address + 40 > file.Length ) continue;
+			long item = (long)i + Be.S32( file, address + 4 );
+			if ( item >= 0 && item < entries.Count )
+				inventory[(int)item] = (Be.S32( file, address + 8 ), Be.S32( file, address + 28 ));
+		}
 
-			int at = (int)o;
-			int type = file[at + 3];
-			if ( type == End ) return list;
-
-			int words = Words.TryGetValue( type, out int w ) ? w : 1;
+		for ( int index = 0; index < entries.Count; index++ )
+		{
+			var (type, at) = entries[index];
+			var contents = inventory.GetValueOrDefault( index, (-1, 0) );
 			if ( Objects.Contains( type ) && at + 12 <= file.Length )
 			{
 				int scale = Be.U16( file, at );
 				list.Add( new PdPlacedObject
 				{
 					Index = index,
+					MonitorPrograms = PdDisplay.Programs( file, at, type ),
 					Opens = type == PdPlacedObject.Door ? PdDoor.Read( file, at, index ) : null,
+					HoverHeight = type == 0x35 && at + 0x5c < file.Length
+						? file[at + 0x5c] switch { 0 => 90, 1 => 80, 2 => 70, 3 or 4 => 170, _ => 0 } : 0,
 					Lift = type == PdPlacedObject.LiftType ? PdLift.Read( file, at, index ) : null,
-					Script = type == PdPlacedObject.HovercarType && at + 0x60 <= file.Length ? (int)Be.U32( file, at + 0x5c ) : -1,
+					Health = at + 0x50 <= file.Length ? PdHits.ObjectHealth( Be.S16( file, at + 0x4e ), Be.S16( file, at + 0x4c ), type ) : 100,
+					Ammo = type is PdPickup.AmmoCrate or PdPickup.MultiAmmoCrate ? PdEquipment.Crate( file, at, type ) : null,
+					Shield = type == PdPickup.Shield && at + 0x60 <= file.Length ? Be.S32( file, at + 0x5c ) / 65536f : 0,
+					WeaponNumber = type is PdPickup.Weapon or PdPlacedObject.Mine && at + 0x5c < file.Length ? file[at + 0x5c] : contents.Item1,
+					PickupText = contents.Item2,
+					Script = PdPlacedObject.IsVehicle( type ) && at + 0x60 <= file.Length ? (int)Be.U32( file, at + 0x5c ) : -1,
 					KeyFlags = type == PdPickup.Key ? PdKeys.ReadKeyFlags( file, at ) : 0,
 					Type = type,
 					Model = Be.S16( file, at + 4 ),
 					Pad = Be.S16( file, at + 6 ),
 					Flags = Be.U32( file, at + 8 ),
 					Flags2 = at + 16 <= file.Length ? Be.U32( file, at + 12 ) : 0,
+					Flags3 = at + 20 <= file.Length ? Be.U32( file, at + 16 ) : 0,
 					ExtraScale = scale == 0 ? 1 : scale / 256f,
 				} );
 			}
-
-			o += words * 4;
-			index++;
 		}
+		return list;
 	}
 }
 
@@ -655,9 +760,18 @@ public static class PdPlacement
 		if ( pad.Box is { } box )
 		{
 			float[] side = Cross( up, look );
-			float cx = (box[0] + box[1]) * 0.5f, cy = (box[2] + box[3]) * 0.5f, cz = (box[4] + box[5]) * 0.5f;
-			float drop = (box[2] - box[3]) * 0.5f;
-			for ( int i = 0; i < 3; i++ ) centre[i] += side[i] * cx + up[i] * (cy + drop) + look[i] * cz;
+			float cx = (box[0] + box[1]) * 0.5f, cz = (box[4] + box[5]) * 0.5f;
+			// The thin COMHUB screen pads describe a recess behind the surface.
+			// The wall mesh still spans that recess, so seat the back of the
+			// display on the visible plane instead of burying it in the wall.
+			float baseY = box[2];
+			if ( turned && obj.Model == 176 && box[3] < 0 && box[3] - box[2] < 1 )
+			{
+				// The reactor's vertical screens clip over a raised keypad.
+				// Its lower, tilted console and the flat wall units are flush.
+				baseY = obj.MonitorPrograms is [19, ..] && MathF.Abs( up[1] ) < 0.01f ? 10 : 0;
+			}
+			for ( int i = 0; i < 3; i++ ) centre[i] += side[i] * cx + up[i] * baseY + look[i] * cz;
 
 			if ( modelBox is not null )
 			{
@@ -852,4 +966,57 @@ public static class PdDoorSounds
 	public static int[] Closing( int kind ) => QuietClosing.Contains( kind ) ? Array.Empty<int>() : Opening( kind );
 	public static int Opened( int kind ) => OpenedSounds.TryGetValue( kind, out int s ) ? s : 0;
 	public static int Closed( int kind ) => ClosedSounds.TryGetValue( kind, out int s ) ? s : 0;
+}
+
+/// <summary>Mission aliases change which object a script refers to, leaving its model and pad in place.</summary>
+public static class PdMissionTags
+{
+	public static bool Shuffle( Dictionary<int, int> tags, int command, int[] a, Random random )
+	{
+		var changes = new Dictionary<int, int>();
+		bool Alias( int dest, int source )
+		{
+			if ( !tags.TryGetValue( source, out int index ) ) return false;
+			changes[dest] = index;
+			return true;
+		}
+
+		switch ( command )
+		{
+			case 0x0141:
+				// NTSC only draws from the first three computers in each bank.
+				if ( a.Length != 7 || a[6] != 0 ) return false;
+				int good = random.Next( 3 ), alarm = random.Next( 3 );
+				if ( good == alarm ) alarm = good == 0 ? 1 : good - 1;
+				if ( !Alias( a[0], a[2 + good] ) || !Alias( a[1], a[2 + alarm] ) ) return false;
+				break;
+			case 0x01B1:
+				if ( a.Length != 16 ) return false;
+				var choices = new List<int> { 0, 1, 2, 3, 4 };
+				for ( int i = 0; i < 3; i++ )
+				{
+					int slot = random.Next( choices.Count ), chosen = choices[slot];
+					choices.RemoveAt( slot );
+					if ( !Alias( a[i], a[3 + chosen] ) || !Alias( a[8 + i], a[11 + chosen] ) ) return false;
+				}
+				break;
+			case 0x01B9:
+				var used = new bool[8];
+				for ( int i = 0; i < 8; i++ )
+				{
+					int button = random.Next( 8 );
+					if ( used[button] ) button = Array.IndexOf( used, false );
+					used[button] = true;
+					if ( !Alias( 8 + i, button ) ) return false;
+				}
+				break;
+			default: return false;
+		}
+		foreach ( var (id, index) in changes ) tags[id] = index;
+		return true;
+	}
+
+	// Approach pads for the twenty console locations in Investigation.
+	static readonly int[] Approach = { 123, 125, 126, 124, 147, 145, 146, 147, 174, 172, 171, 173, 161, 159, 160, 158, 187, 184, 185, 186 };
+	public static int TerminalApproach( int pad ) => pad >= 582 && pad < 582 + Approach.Length ? Approach[pad - 582] : -1;
 }

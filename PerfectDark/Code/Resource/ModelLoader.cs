@@ -3,7 +3,7 @@ using PerfectDark.Formats;
 namespace PerfectDark;
 
 /// <summary>A character, gun or prop model file.</summary>
-internal sealed class ModelLoader( int file, float scale, bool includeOptional, bool inside = false ) : ResourceLoader<GameMount>
+internal sealed class ModelLoader( int file, float scale, bool includeOptional, bool inside = false, bool alternate = false ) : ResourceLoader<GameMount>
 {
 	protected override object Load() => Loading.Try( Path, Build );
 
@@ -40,6 +40,12 @@ internal sealed class ModelLoader( int file, float scale, bool includeOptional, 
 		// A head shows neither sunglasses, nor the eyepiece, nor closed eyes while alive (body.c, chr.c).
 		if ( Host.Rom.FileName( file ).StartsWith( "Chead" ) ) hidden = new HashSet<int> { HeadSunglasses, HeadEyesClosed, HeadEyepiece };
 
+		if ( alternate )
+		{
+			if ( hidden is not null ) hidden.Remove( HeadEyepiece );
+			else hidden = new HashSet<int> { Host.Rom.FileName( file ).StartsWith( 'P' ) ? 0xb7 : 7 };
+		}
+
 		float toInches = drawScale * ModelBuilding.Inches;
 
 		// A body's own shape is splayed flat, ready to be animated. Stand it up in the first frame
@@ -63,7 +69,9 @@ internal sealed class ModelLoader( int file, float scale, bool includeOptional, 
 
 		var points = new List<Vector3>();
 		var triangles = new List<int>();
-		var meshes = ModelBuilding.Meshes( Host, Path, model, toInches, includeOptional, points, hidden, inside: inside, allIndices: triangles );
+		// Dr. Caroll's two displays each show one of six expressions.
+		var groups = Host.Rom.FileName( file ) == "CdrcarrollZ" ? new List<int>() : null;
+		var meshes = ModelBuilding.Meshes( Host, Path, model, toInches, includeOptional, points, hidden, inside: inside, allIndices: triangles, groups: groups );
 		if ( meshes.Count == 0 ) return null;
 
 		var builder = Model.Builder.WithName( Path );
@@ -80,7 +88,12 @@ internal sealed class ModelLoader( int file, float scale, bool includeOptional, 
 
 		AddAnimations( builder, model, clips, parts, toInches );
 
-		foreach ( var mesh in meshes ) builder.AddMesh( mesh );
+		for ( int i = 0; i < meshes.Count; i++ )
+		{
+			if ( groups is not null && groups[i] is >= 0 and < 12 )
+				builder.AddMesh( meshes[i], groups[i] < 6 ? "left" : "right", groups[i] % 6 );
+			else builder.AddMesh( meshes[i] );
+		}
 
 		// A prop placed in a level is as solid as its own surfaces: a door frame or an arch has a way
 		// through it, which a box around the whole of it would block. Props are only ever static here;

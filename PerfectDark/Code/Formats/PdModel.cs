@@ -74,6 +74,8 @@ public sealed class PdMesh
 
 	/// <summary>Index into the model's own textures, or -1. Used instead of <see cref="Texture"/>.</summary>
 	public int Embedded = -1;
+	/// <summary>The first image of a paired load in a morphing title model.</summary>
+	public int FirstTexture = -1;
 
 	/// <summary>Came from the node's second, translucent display list.</summary>
 	public bool Translucent;
@@ -170,6 +172,9 @@ public sealed class PdModel
 	/// <summary>The model's own box (xmin, xmax, ymin, ymax, zmin, zmax), if the file gives one.</summary>
 	public float[] Bounds;
 
+	/// <summary>Box numbered zero, the passenger floor rectangle on lift models.</summary>
+	public float[] PartZeroBox;
+
 	/// <summary>Textures stored inside the model file itself.</summary>
 	public List<PdImage> Embedded = new();
 }
@@ -212,6 +217,7 @@ public static class PdModelReader
 		public PdModel Model = new();
 		public Dictionary<int, (int Joint, bool Half)> JointByMatrix = new();
 		public int NodesSeen;
+		public bool PairedTextures;
 		public Dictionary<uint, int> EmbeddedByAddress = new();
 		readonly Dictionary<(int, int, bool, int, int, string), PdMesh> _meshes = new();
 
@@ -233,12 +239,12 @@ public static class PdModelReader
 		/// <summary>Whether the console is lighting what is drawn. It stays as one part leaves it for the next.</summary>
 		public bool Lit, Shiny;
 
-		public PdMesh Mesh( int texture, int embedded, bool translucent, int modeS, int modeT, int[] toggles, PdSurface surface = PdSurface.Solid, int envAlpha = 255, bool twoSided = false, bool point = false )
+		public PdMesh Mesh( int texture, int embedded, bool translucent, int modeS, int modeT, int[] toggles, PdSurface surface = PdSurface.Solid, int envAlpha = 255, bool twoSided = false, bool point = false, int firstTexture = -1 )
 		{
-			var key = (texture, embedded, translucent, modeS, modeT, $"{string.Join( ',', toggles )}|{surface}|{envAlpha}|{twoSided}|{point}");
+			var key = (texture, embedded, translucent, modeS, modeT, $"{string.Join( ',', toggles )}|{surface}|{envAlpha}|{twoSided}|{point}|{firstTexture}");
 			if ( !_meshes.TryGetValue( key, out var mesh ) )
 			{
-				mesh = new PdMesh { Texture = texture, Embedded = embedded, Translucent = translucent, ModeS = modeS, ModeT = modeT, Toggles = toggles, Surface = surface, EnvAlpha = envAlpha, TwoSided = twoSided, Point = point };
+				mesh = new PdMesh { Texture = texture, Embedded = embedded, FirstTexture = firstTexture, Translucent = translucent, ModeS = modeS, ModeT = modeT, Toggles = toggles, Surface = surface, EnvAlpha = envAlpha, TwoSided = twoSided, Point = point };
 				_meshes[key] = mesh;
 				Model.Meshes.Add( mesh );
 			}
@@ -246,12 +252,12 @@ public static class PdModelReader
 		}
 	}
 
-	public static PdModel Read( byte[] file, Func<int, (int W, int H)> textureSize )
+	public static PdModel Read( byte[] file, Func<int, (int W, int H)> textureSize, bool pairedTextures = false )
 	{
 		if ( file is { Length: 0 } ) return new PdModel();
 		if ( file is null || file.Length < 0x20 ) throw new InvalidDataException( "model file is too small" );
 
-		var r = new Reader { D = file, TextureSize = textureSize };
+		var r = new Reader { D = file, TextureSize = textureSize, PairedTextures = pairedTextures };
 		r.Model.Scale = Be.F32( file, 0x10 );
 
 		uint root = Be.U32( file, 0 );
@@ -312,6 +318,7 @@ public static class PdModelReader
 				var box = new float[6];
 				for ( int k = 0; k < 6; k++ ) box[k] = Be.F32( r.D, p + 4 + k * 4 );
 				r.Model.Bounds ??= box;
+				if ( r.PartNumbers.TryGetValue( address, out int part ) && part == 0 ) r.Model.PartZeroBox = box;
 
 				// Each box also says which part of the body it is, for telling where a shot struck.
 				r.Model.HitBoxes.Add( new PdHitBox { Joint = parentJoint, HitPart = Be.S32( r.D, p ), Box = box } );
@@ -500,6 +507,8 @@ public static class PdModelReader
 		public int Joint;
 		public bool Half;
 		public int Texture = -1, Embedded = -1, ModeS, ModeT;
+		public int FirstTexture = -1;
+		public bool PendingTexture;
 		public float ScaleS = 1, ScaleT = 1;
 		public int TexW, TexH;
 		public PdVertex[] Slots = new PdVertex[16];
@@ -667,6 +676,11 @@ public static class PdModelReader
 					if ( (w1 >> 24) == 5 )
 					{
 						s.Texture = -1;
+						if ( r.PairedTextures )
+						{
+							s.FirstTexture = s.PendingTexture ? s.Embedded : -1;
+							s.PendingTexture = true;
+						}
 						s.Embedded = EmbeddedTexture( r, w1 );
 						s.ModeS = s.ModeT = 0;
 						(s.TexW, s.TexH) = s.Embedded < 0 ? (0, 0) : (r.Model.Embedded[s.Embedded].Width, r.Model.Embedded[s.Embedded].Height);
@@ -776,7 +790,8 @@ public static class PdModelReader
 
 		if ( s.Texture < 0 && s.Embedded < 0 ) r.Model.Stats.UntexturedTriangles++;
 
-		mesh ??= r.Mesh( s.Texture, s.Embedded, translucent, s.ModeS, s.ModeT, s.Optional, r.Surface, r.EnvAlpha, !r.Culls, r.Point );
+		s.PendingTexture = false;
+		mesh ??= r.Mesh( s.Texture, s.Embedded, translucent, s.ModeS, s.ModeT, s.Optional, r.Surface, r.EnvAlpha, !r.Culls, r.Point, s.FirstTexture );
 		int first = mesh.Vertices.Count;
 		mesh.Vertices.Add( s.Slots[a] );
 		mesh.Vertices.Add( s.Slots[b] );

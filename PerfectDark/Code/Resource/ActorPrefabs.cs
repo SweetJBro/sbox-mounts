@@ -145,11 +145,16 @@ internal sealed class GunPrefab( PdWeapon weapon, string title, int worldFile, s
 
 		// The right mouse button: the gun's second function, shooting another way or swinging.
 		gun.Second = weapon.Second;
+		gun.PrimaryProjectile = weapon.Projectile is not null;
+		gun.MeleeRange = weapon.MeleeRange * ModelBuilding.Inches;
+		gun.ExplosiveShells = weapon.ExplosiveShells;
+		gun.SecondaryAmmoType = weapon.SecondAmmo > 0 && host is not null
+			? GameResource.Load<BaseAmmoResource>( $"mount://{host.Ident}/ammo/{weapon.SecondAmmo}.ammo" ) : null;
 		gun.SecondaryAutomatic = weapon.SecondAutomatic;
 		gun.SecondaryDelay = System.Math.Clamp( weapon.SecondDelay, 0.03f, 2 );
 		gun.SecondDamage = Damage( weapon.SecondDamage );
 		gun.SecondRange = weapon.SecondRange * ModelBuilding.Inches;
-		gun.SecondSound = weapon.Second == PdWeapon.SecondShoots && weapon.SecondSound != weapon.Sound && host is not null ? SecondSoundOf( host, weapon.SecondSound ) : null;
+		gun.SecondSound = weapon.Second is PdWeapon.SecondShoots or PdWeapon.SecondProjectile && weapon.SecondSound != weapon.Sound && host is not null ? SecondSoundOf( host, weapon.SecondSound ) : null;
 
 		var shots = gun.Ballistics;
 		shots.Damage = Damage( weapon.Damage );
@@ -350,7 +355,6 @@ internal sealed class GuardPrefab( int bodyFile, string title, string bodyPath )
 /// <summary>Builds a character as an NPC onto an object: for the NPC prefabs, and for the people a level places.</summary>
 internal static class GuardBuilder
 {
-	const int Radius = 14;
 
 	/// <summary>
 	/// Fills in the object and returns its NPC component, or null (with the reason logged) if it
@@ -370,14 +374,17 @@ internal static class GuardBuilder
 		foreach ( var joint in source.Joints ) parts = System.Math.Max( parts, joint.Part + 1 );
 
 		// A few files named like bodies are odd pieces (a faceplate) with no skeleton to animate.
-		if ( parts < 15 )
+		bool camera = Host.Rom.FileName( bodyFile ) == "CeyespyZ";
+		bool robot = camera || Host.Rom.FileName( bodyFile ) is "CdrcarrollZ" or "CchicrobZ";
+		if ( parts < 15 && !robot )
 		{
 			Log.Info( $"Perfect Dark: {Path}: not a body ({parts} parts); no NPC made" );
 			return null;
 		}
 
-		var roles = Host.Roles( parts );
-		if ( roles.Idle < 0 || roles.Walk < 0 )
+		// Compact robots navigate on the same scripted paths, without humanoid clips or equipment.
+		var roles = robot ? new PdRoles { Idle = -1, Walk = -1, Run = -1, Death = -1 } : Host.Roles( parts );
+		if ( !robot && (roles.Idle < 0 || roles.Walk < 0) )
 		{
 			Log.Warning( $"Perfect Dark: {Path}: no standing and walking animations fit its {parts} parts" );
 			return null;
@@ -388,20 +395,27 @@ internal static class GuardBuilder
 		foreach ( var row in Host.Bodies ) if ( row.File == bodyFile ) { (rowScale, rowAnim) = (row.Scale, row.AnimScale); break; }
 		float perFrame = GameMount.BodyScale * rowScale * rowAnim * ModelBuilding.Inches * ModelLoader.FrameRate;
 		float walk = roles.WalkPerFrame * perFrame, run = roles.Run >= 0 && roles.Run != roles.Walk ? roles.RunPerFrame * perFrame : walk;
-		float height = System.Math.Clamp( model.Bounds.Maxs.z + 8, 40, 110 );
+		// A human's collision cylinder is independent of the extremes of the animated
+		// mesh. A raised hand or weapon must not catch the top of a doorway.
+		// Leave a little headroom for physics contacts. The rendered
+		// lintels in Air Force One are 184 cm above the walking surface.
+		float height = parts == 15 ? 180 * ModelBuilding.Inches : System.Math.Clamp( model.Bounds.Maxs.z + 8, 40, 110 );
+		float radius = parts == 15 ? 20 * ModelBuilding.Inches : 14;
 
+		if ( robot ) { walk = 48; run = 96; }
+		if ( camera ) (height, radius) = (30 * ModelBuilding.Inches, 26 * ModelBuilding.Inches);
 		go.Tags.Add( "passaudio" );
 		var hull = go.AddComponent<BoxCollider>();
 		hull.Center = Vector3.Up * (height * 0.5f);
-		hull.Scale = new Vector3( Radius * 2, Radius * 2, height );
-		hull.Surface = Surface.FindByName( "flesh" );     // s&box's own blood where bullets strike
+		hull.Scale = new Vector3( radius * 2, radius * 2, height );
+		hull.Surface = Surface.FindByName( robot ? "metal" : "flesh" );
 		var body = go.AddComponent<Rigidbody>();
 		body.Locking = new() { Roll = true, Pitch = true };
 		body.EnableImpactDamage = false;
 
 		var agent = go.AddComponent<NavMeshAgent>();
 		agent.Height = height;
-		agent.Radius = Radius;
+		agent.Radius = radius;
 		agent.Acceleration = run * 6;
 		var legs = go.AddComponent<NavigationLayer>();
 		legs.WalkSpeed = walk;
@@ -417,7 +431,7 @@ internal static class GuardBuilder
 
 		var shown = visual.AddComponent<PdBody>();
 		shown.Renderer = renderer;
-		shown.Clip = Clip( roles.Idle );
+		shown.Clip = robot ? null : Clip( roles.Idle );
 
 		// Human bodies end at the neck, which is always the third part.
 		string headPath = headFile > 0 ? Host.ModelPath( headFile ) : Host.HeadFor( bodyFile );
@@ -436,7 +450,8 @@ internal static class GuardBuilder
 		// The right hand, for a gun: the joint the model file itself numbers 3, which is how the game finds it.
 		const int rightHand = 3;
 		int hand = source.Joints.FindIndex( j => j.Number == rightHand );
-		if ( hand >= 0 ) shown.HandBone = ModelBuilding.JointName( hand );
+		if ( !robot && hand >= 0 ) shown.HandBone = ModelBuilding.JointName( hand );
+		shown.SkedarGrip = Host.Rom.FileName( bodyFile ) is "CskedarZ" or "CskedarkingZ";
 
 		go.AddComponent<PdShaded>();
 		var guard = go.AddComponent<PdGuard>();
@@ -467,19 +482,26 @@ internal static class GuardBuilder
 		bool male = true;
 		foreach ( var row in Host.Bodies ) if ( row.File == bodyFile ) male = row.Male;
 		guard.Voice = male ? Game.Random.Int( 0, 2 ) : 3;     // as the game does: one of three men's voices at random, or the woman's
-		guard.EyeHeight = height - 6;
+		guard.EyeHeight = (parts == 15 && !camera ? 185 * ModelBuilding.Inches : height) - 6;
 		guard.Renderer = renderer;
 		guard.Body = shown;
+		guard.HoverPatrol = Host.Rom.FileName( bodyFile ) == "CchicrobZ";
+		if ( guard.HoverPatrol || camera )
+		{
+			body.Gravity = false;
+			agent.UpdatePosition = false;
+			agent.UpdateRotation = false;
+		}
 		guard.IdleClip = shown.Clip;
 		if ( parts == 15 ) guard.IdleRate = PdGaits.PersonIdleRate;
-		guard.WalkClip = Clip( roles.Walk );
+		guard.WalkClip = robot ? null : Clip( roles.Walk );
 		guard.RunClip = roles.Run >= 0 ? Clip( roles.Run ) : null;
 		guard.DeathClip = roles.Death >= 0 ? Clip( roles.Death ) : null;
 		guard.WalkPace = walk;
 		guard.RunPace = run;
 
 		go.AddComponent<BaseNpcInventory>();
-		if ( Host.Sidearm is { } sidearm )
+		if ( !robot && Host.Sidearm is { } sidearm )
 		{
 			var gun = new GameObject( go, true, "Sidearm" ).AddComponent<PdGun>();
 			int shot = PdSoundMap.Resolve( Host.Rom.DataSegment, sidearm.Sound );

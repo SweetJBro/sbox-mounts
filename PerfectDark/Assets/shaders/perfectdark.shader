@@ -24,6 +24,10 @@ public struct PerfectDark : ISurface
 	[Attribute( "PdShade" )] float4 Shade = 0;
 	[Attribute( "PdFlash" )] float Flash = 0;
 
+	// Device, surface class (room, prop, character), object and room radii.
+	[Attribute( "PdVision" )] float4 Vision = 0;
+	[Attribute( "PdFocus" )] float3 Focus = 0;
+
 	/// The cloud plane: where its texture is dark it shows this sky colour, where bright its own
 	/// vertex colour (sky.c's combine: shade and env mixed by the texel). Unset (alpha 0): not used.
 	[Attribute( "PdSkyMix" )] float4 SkyMix = 0;
@@ -74,6 +78,54 @@ public struct PerfectDark : ISurface
 		// A solid surface is wholly opaque, as the game's opaque render modes draw it: its
 		// texture's alpha (an intensity texture's brightness) must not reach the picture's alpha.
 		if ( !UseTranslucent && !UseAlphaTest ) o.Opacity = 1;
+		if ( Vision.x == 45 || Vision.x == 48 )
+		{
+			// Heat and light are per-surface. PdLens handles the scan lines,
+			// lens boundaries and camera-wide tint after the world is composed.
+			float luma = sqrt( max( 0, dot( o.Albedo, float3( 0.213, 0.715, 0.072 ) ) ) );
+			float body = Vision.y == 2 ? 1.0 : 0.0;
+			if ( Vision.x == 45 )
+			{
+				float green = saturate( 0.035 + luma * 1.75 + body * 0.35 );
+				o.Emission = float3( 0, green, 0 );
+			}
+			else
+			{
+				float heat = saturate( luma * 0.8 + body * 0.75 + 0.02 );
+				o.Emission = float3( heat, 0, 0 );
+				if ( body > 0 ) o.Opacity = 1;
+			}
+			o.Albedo = 0;
+		}
+		else if ( Vision.x == 47 || Vision.x == 22 )
+		{
+			// The scanner and rifle share a spherical view volume. Background
+			// triangles form a translucent shell around the foreground objects.
+			float dist = distance( Focus, i.Position );
+			bool room = Vision.y == 0;
+			float radius = room ? Vision.w : Vision.z;
+			if ( dist >= radius ) discard;
+			float f = dist / max( radius, 0.01 );
+			float3 colour;
+			if ( room )
+			{
+				float split = min( 0.7, Vision.z / max( Vision.w, 0.01 ) );
+				float inside = cos( saturate( f / split ) * 1.5707963 );
+				float outside = sin( (0.35 + 0.65 * saturate( (f - split) / (1 - split) )) * 1.5707963 );
+				colour = f < split ? float3( inside, 0, 1 - inside ) : float3( outside, 0, 1 );
+				if ( Vision.x == 22 ) colour = f < split ? float3( 1 - inside, inside, 0 ) : float3( 1, 0, outside );
+				o.Opacity = 0.5 * saturate( (1 - f) / 0.75 );
+			}
+			else
+			{
+				colour = Vision.x == 47 ? float3( 1 - f, 0, f ) : float3( f, 1 - f, 0 );
+				float fade = saturate( (radius - dist) / 59.0551 );
+				colour *= (0.58 + abs( dot( i.View, i.Normal ) ) * 0.42) * fade;
+				o.Opacity = fade;
+			}
+			o.Albedo = 0;
+			o.Emission = SrgbGammaToLinear( colour );
+		}
 		o.Roughness = 1;
 		o.Metalness = 0;
 		o.AmbientOcclusion = 1;

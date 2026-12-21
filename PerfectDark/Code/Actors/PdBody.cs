@@ -16,6 +16,7 @@ public sealed class PdBody : Component
 	/// </summary>
 	[Property] public ModelRenderer Gun { get; set; }
 	[Property] public string HandBone { get; set; }
+	[Property] public bool SkedarGrip { get; set; }
 
 	[Property, Sync( SyncFlags.FromHost )] public string Clip { get; set; }
 	[Property, Sync( SyncFlags.FromHost )] public bool Loop { get; set; } = true;
@@ -49,16 +50,27 @@ public sealed class PdBody : Component
 		if ( Lifetime > 0 && _alive > Lifetime && !IsProxy ) GameObject.Destroy();
 	}
 
+	// Scripted camera tracks supply absolute, frame-by-frame transforms.
+	internal bool Directed { get; set; }
+
 	protected override void OnPreRender()
 	{
+		if ( Directed ) return;
 		HoldGun();
 		if ( !Head.IsValid() || !Renderer.IsValid() || string.IsNullOrEmpty( HeadBone ) ) return;
 		if ( Renderer.TryGetBoneTransform( HeadBone, out var neck ) ) Head.WorldTransform = neck;
 	}
 
+	internal static Rotation SkedarHand => Rotation.FromAxis( Vector3.Forward, 90 ) * Rotation.FromAxis( Vector3.Up, 75.6f );
+
 	void HoldGun()
 	{
 		if ( !Gun.IsValid() || !Renderer.IsValid() || string.IsNullOrEmpty( HandBone ) ) return;
-		if ( Renderer.TryGetBoneTransform( HandBone, out var hand ) ) Gun.WorldTransform = hand.WithScale( Gun.WorldScale );
+		if ( !Renderer.TryGetBoneTransform( HandBone, out var hand ) ) return;
+		// The Skedar hand joint has a different basis. The two local
+		// rotations in chr_tick_child use the game's Z and Y
+		// axes, corresponding to forward and up here.
+		if ( SkedarGrip ) hand.Rotation *= SkedarHand;
+		Gun.WorldTransform = hand.WithScale( Gun.WorldScale );
 	}
 }

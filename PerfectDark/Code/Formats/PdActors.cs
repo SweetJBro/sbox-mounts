@@ -7,6 +7,11 @@ namespace PerfectDark.Formats;
 /// <summary>What the game's own table says about a gun that shoots bullets.</summary>
 public sealed class PdWeapon
 {
+	/// <summary>Only shorten the remaining interval of the previous shot. Equip and secondary delays stand.</summary>
+	public static bool MayAccelerate( float sinceShot, float oldGap, float newGap, float remaining ) =>
+		newGap < oldGap && sinceShot >= 0 && sinceShot < oldGap &&
+		remaining > Math.Max( 0, newGap - sinceShot ) && remaining <= oldGap - sinceShot + 0.02f;
+
 	public const int Shotgun = 0x13;     // WEAPON_SHOTGUN
 
 	/// <summary>
@@ -116,6 +121,7 @@ public sealed class PdWeapon
 	public int ViewFile;
 
 	public bool Automatic;
+	public float MeleeRange;
 
 	/// <summary>For a gun that fires one shot a press: how soon a fresh press may fire again, in seconds.</summary>
 	public float TapDelay;
@@ -164,12 +170,17 @@ public sealed class PdWeapon
 
 	/// <summary>WEAPONFLAG_00008000, "special environment mapping": the gun is lit from the other side.</summary>
 	public bool SpecialLight;
+	public bool OneHanded;
 
 	/// <summary>The game's number for the weapon (its place in g_Weapons), or -1 if the list was not found; and where its record is.</summary>
 	public int Number = -1, Record;
 
-	/// <summary>What its second function does: nothing the mount does yet, shoot, or swing (struct weapon's functions[1]).</summary>
-	public const int SecondNone = 0, SecondShoots = 1, SecondSwings = 3;
+	public PdProjectile Projectile, SecondProjectileInfo;
+	public int SecondAmmo;
+	public bool ExplosiveShells;
+
+	public const int SecondNone = 0, SecondShoots = 1, SecondProjectile = 2, SecondSwings = 3, SecondDeploy = 4;
+	public int DeployModel = -1, ArmTicks;
 	public int Second;
 
 	/// <summary>The second function's damage, time between uses, whether it keeps firing, its sound, and a swing's reach in game units.</summary>
@@ -230,9 +241,20 @@ public static class PdWeaponTable
 	/// sixty a second: twice the rate characters' animations play at.
 	/// </summary>
 	public const float GunFrameRate = 60;
-	const uint ShootsOnce = 0x001, ShootsOn = 0x101, NoMuzzleFlash = 0x2000;
+	const uint ShootsOnce = 0x001, ShootsOn = 0x101, Launches = 0x201, NoMuzzleFlash = 0x2000;
 
-	public static List<PdWeapon> Read( byte[] data, Func<int, bool> isGunFile )
+	// funcdef_shootprojectile extends the normal shoot record past +0x40.
+	static PdProjectile Projectile( byte[] data, int f )
+	{
+		if ( f < 0 || f > data.Length - 0x62 || Be.U32( data, f ) != Launches ) return null;
+		int model = Be.S32( data, f + 0x40 );
+		if ( model is < 1 or > 0xffff ) return null;
+		return new PdProjectile( model, Be.U32( data, f + 0x10 ), Float( data, f + 0x48 ),
+			Be.S32( data, f + 0x4c ), Float( data, f + 0x50 ), Be.S32( data, f + 0x54 ),
+			Be.S32( data, f + 0x58 ), Float( data, f + 0x5c ), Be.U16( data, f + 0x60 ) );
+	}
+
+	public static List<PdWeapon> Read( byte[] data, Func<int, bool> isGunFile, bool variants = false )
 	{
 		var guns = new List<PdWeapon>();
 		var seen = new HashSet<int>();
@@ -247,8 +269,10 @@ public static class PdWeaponTable
 
 			int f = (int)function;
 			uint type = Be.U32( data, f );
-			if ( type != ShootsOnce && type != ShootsOn ) continue;
-			if ( !seen.Add( view ) ) continue;
+			var launch = Projectile( data, f );
+			bool melee = type == Swings && Float( data, f + 0x14 ) is > 0 and < 1000 && Float( data, f + 0x18 ) is > 0 and < 2000;
+			if ( type != ShootsOnce && type != ShootsOn && launch is null && !melee ) continue;
+			if ( !variants && !seen.Add( view ) ) continue;
 
 			float damage = BitConverter.Int32BitsToSingle( Be.S32( data, f + 0x1c ) );
 			float perMinute = type == ShootsOn ? BitConverter.Int32BitsToSingle( Be.S32( data, f + 0x44 ) ) : 0;
@@ -258,6 +282,7 @@ public static class PdWeaponTable
 			{
 				ViewFile = view,
 				Record = o,
+				Projectile = launch,
 				Automatic = type == ShootsOn,
 				Damage = float.IsFinite( damage ) && damage > 0 ? damage : 1,
 				Spread = Float( data, f + 0x20 ),
@@ -275,9 +300,22 @@ public static class PdWeaponTable
 				RecoilOutTicks = (sbyte)data[f + 0x24], RecoilBackTicks = (sbyte)data[f + 0x25],
 				Flashes = (Be.U32( data, f + 0x10 ) & NoMuzzleFlash) == 0,
 				MuzzleZ = Float( data, o + 0x28 ),
+				OneHanded = (Be.U32( data, o + 0x4c ) & 8) != 0,
 				SpecialLight = (Be.U32( data, o + 0x4c ) & 0x8000) != 0,
 			};
-			if ( Offset( data, Be.U32( data, f + 0x14 ), 0x0c ) is int shake and >= 0 )
+			if ( melee )
+			{
+				// A swing stores damage and range where a firearm would have
+				// pointers and recoil. Its ammunition is the weapon itself.
+				gun.MeleeRange = Float( data, f + 0x18 );
+				gun.Damage = Float( data, f + 0x14 );
+				gun.Delay = gun.TapDelay = 0.5f;
+				gun.Flashes = false;
+				gun.Sound = 0;
+				gun.Spread = gun.SlideTravel = gun.RecoilDistance = gun.RecoilAngle = 0;
+				gun.RecoilOutTicks = gun.RecoilBackTicks = 0;
+			}
+			else if ( Offset( data, Be.U32( data, f + 0x14 ), 0x0c ) is int shake and >= 0 )
 				(gun.ShakeX, gun.ShakeY, gun.ShakeZ) = (Sane( Float( data, shake ) ), Sane( Float( data, shake + 4 ) ), Sane( Float( data, shake + 8 ) ));
 			if ( Offset( data, Be.U32( data, f + 0x08 ), 0x14 ) is int noise and >= 0 )
 				gun.Noise = new PdNoise( Float( data, noise ), Float( data, noise + 4 ), Float( data, noise + 8 ), Float( data, noise + 0x0c ), Float( data, noise + 0x10 ) );
@@ -295,6 +333,7 @@ public static class PdWeaponTable
 				gun.ReloadAnimation = Script( data, Be.U32( data, ammo + 0x0c ), gun.ReloadSounds, gun.ReloadParts, out gun.ReloadsOneAtATime, out gun.ReloadRate, 0 );
 			}
 
+			if ( melee ) { gun.ClipSize = 0; gun.Casing = -1; }
 			ReadSecond( data, o, gun );
 			gun.HiddenParts.AddRange( Visibility( data, Be.U32( data, o + 0x3c ) ) );
 
@@ -379,17 +418,30 @@ public static class PdWeaponTable
 		int f = Offset( data, Be.U32( data, record + 0x18 ), FunctionBytes );
 		if ( f < 0 ) return;
 		uint type = Be.U32( data, f );
-		if ( type is ShootsOnce or ShootsOn )
+		var launch = Projectile( data, f );
+		if ( type is ShootsOnce or ShootsOn || launch is not null )
 		{
 			float damage = BitConverter.Int32BitsToSingle( Be.S32( data, f + 0x1c ) );
 			float perMinute = type == ShootsOn ? BitConverter.Int32BitsToSingle( Be.S32( data, f + 0x44 ) ) : 0;
 			int recovery = data[f + 0x18];
-			gun.Second = PdWeapon.SecondShoots;
+			gun.Second = launch is null ? PdWeapon.SecondShoots : PdWeapon.SecondProjectile;
+			gun.SecondProjectileInfo = launch;
+			gun.ExplosiveShells = (Be.U32( data, f + 0x10 ) & 0x4000) != 0;
+			int ammo = Offset( data, Be.U32( data, record + 0x20 ), 4 );
+			if ( ammo >= 0 && Be.S32( data, ammo ) is int kind and >= 1 and <= 32 ) gun.SecondAmmo = kind;
 			gun.SecondAutomatic = type == ShootsOn;
 			gun.SecondBurst = PdWeapon.BurstOf( Be.U32( data, f + 0x10 ) );
 			gun.SecondDamage = float.IsFinite( damage ) && damage > 0 ? damage : 1;
 			gun.SecondSound = Be.U16( data, f + 0x3a );
 			gun.SecondDelay = perMinute >= 30 && perMinute <= 6000 ? 60 / perMinute : PdWeapon.ShotTimes( (sbyte)data[f + 0x24], (sbyte)data[f + 0x25], (sbyte)data[f + 0x26], (sbyte)data[f + 0x27], (sbyte)data[f + 0x18] ).Held;
+		}
+		else if ( type == 2 && (gun.MeleeRange > 0 || (Be.U32( data, f + 0x10 ) & 0x40000) != 0) &&
+			Be.S32( data, f + 0x14 ) is int model and >= 0 and < 1024 )
+		{
+			gun.Second = PdWeapon.SecondDeploy;
+			gun.DeployModel = model;
+			gun.ArmTicks = Math.Max( 1, (int)Be.S16( data, f + 0x18 ) );
+			gun.SecondDelay = Math.Clamp( Be.S32( data, f + 0x1c ), 1, 600 ) / 60f;
 		}
 		else if ( type == Swings )
 		{
@@ -936,6 +988,23 @@ public static class PdVoices
 {
 	public const int Voices = 4, Kinds = 41;
 
+	// US final data segment. Main lines have six speakers, other banks ten.
+	public static int Staff( byte[] data, int speaker, int kind, int choice )
+	{
+		int start = kind switch { 0 => 0xf7d4, 1 => 0xf7b0, 2 => 0xf810, 3 => 0xf84c, _ => -1 };
+		if ( start < 0 || speaker < 0 || speaker >= (kind == 1 ? 6 : 10) || choice < 0 || choice >= 3 ) return 0;
+		int offset = start + (kind == 3 ? speaker : speaker * 3 + choice) * 2;
+		return offset + 2 <= data.Length ? Be.U16( data, offset ) : 0;
+	}
+
+	public static int Gesture( byte[] data, int kind, int choice, bool oneHanded = false )
+	{
+		if ( kind == 254 ) return oneHanded ? 0x299 : 0x29a;
+		int i = kind switch { 255 => 7 + choice % 8, 3 => 3 + choice % 2, _ => kind };
+		int offset = 0xf860 + i * 2;
+		return i is >= 0 and < 15 && offset + 2 <= data.Length ? Be.U16( data, offset ) : 0;
+	}
+
 	/// <summary>The sound for a remark, as the game names sounds, or 0 if there is none.</summary>
 	public static int Line( byte[] data, int voice, int kind, int choice )
 	{
@@ -958,10 +1027,43 @@ public static class PdStages
 	/// <summary>The number of the level whose geometry, pads and setup files these are, or -1.</summary>
 	public static int NumberOf( byte[] data, int geometryFile, int padsFile, int setupFile )
 	{
+		int row = StageRow( data, geometryFile, padsFile, setupFile );
+		return row < 0 ? -1 : Be.S16( data, row );
+	}
+
+	public static float Translation( byte[] data, int geometryFile, int padsFile, int setupFile )
+	{
+		int row = StageRow( data, geometryFile, padsFile, setupFile );
+		if ( row < 0 || row + 0x20 > data.Length ) return 1;
+		float ratio = BitConverter.Int32BitsToSingle( Be.S32( data, row + 0x1c ) ) /
+			BitConverter.Int32BitsToSingle( Be.S32( data, row + 0x14 ) );
+		return float.IsFinite( ratio ) && ratio > 0 ? ratio : 1;
+	}
+
+	/// <summary>The stage table can refer to a different level's pads even when
+	/// a file matching the setup name exists. Prefer the authored pairing.</summary>
+	public static int PadsFor( byte[] data, int geometryFile, int setupFile, int fallback )
+	{
+		if ( geometryFile <= 0 || setupFile <= 0 ) return fallback;
+		int row = StageRow( data, geometryFile, null, setupFile );
+		return row >= 0 && Be.U16( data, row + 0xc ) is > 0 and < 0xffff ? Be.U16( data, row + 0xc ) : fallback;
+	}
+
+	public static PdScanner ScannerRange( byte[] data, int geometryFile, int padsFile, int setupFile )
+	{
+		if ( data is null || geometryFile < 1 || setupFile < 1 ) return PdScanner.Default;
+		int row = StageRow( data, geometryFile, padsFile, setupFile );
+		if ( row < 0 || row + 0x32 > data.Length ) return PdScanner.Default;
+		int objects = Be.S16( data, row + 0x2e ), extension = Be.S16( data, row + 0x30 );
+		return objects > 0 && extension >= 0 ? new PdScanner( objects, objects + extension ) : PdScanner.Default;
+	}
+
+	static int StageRow( byte[] data, int geometryFile, int? padsFile, int setupFile )
+	{
 		for ( int o = 0; o + 0x12 <= data.Length; o += 4 )
 		{
-			if ( Be.U16( data, o + 8 ) != geometryFile || Be.U16( data, o + 0xc ) != padsFile ) continue;
-			if ( Be.U16( data, o + 0xe ) == setupFile || Be.U16( data, o + 0x10 ) == setupFile ) return Be.S16( data, o );
+			if ( Be.U16( data, o + 8 ) != geometryFile || (padsFile.HasValue && Be.U16( data, o + 0xc ) != padsFile.Value) ) continue;
+			if ( Be.U16( data, o + 0xe ) == setupFile || Be.U16( data, o + 0x10 ) == setupFile ) return o;
 		}
 		return -1;
 	}
@@ -1030,4 +1132,14 @@ public static class PdRecoil
 		if ( f < outTicks ) return MathF.Sin( f * MathF.PI / 2 / outTicks );
 		return MathF.Cos( (f - outTicks) * MathF.PI / backTicks ) * 0.5f + 0.5f;
 	}
+}
+
+/// <summary>Projectile data stored alongside either firing function, in cartridge units.</summary>
+public sealed record PdProjectile( int Model, uint Flags, float Scale, int Speed, float Deceleration,
+	int Travel, int Ticks, float Retention, int Sound )
+{
+	public bool Bolt => Model == 0x121;
+	public bool Rocket => (Flags & 0x08000000) != 0;
+	public bool Sticky => (Flags & 0x100) != 0;
+	public bool Sedative => (Flags & 0x200) != 0;
 }
